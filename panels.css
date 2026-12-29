@@ -452,11 +452,45 @@ dialog :is(.full-button, .source-warning) {
 .rain-list {
   margin-block: 12px;
 }
-.rain-list h3 {
-  margin: 20px 0 10px;
-  font-size: 0.9rem;
+.rain-day {
+  /* Keep the date and both source names visible at the top of their rows. */
+  position: relative;
+}
+.rain-columns {
+  display: grid;
+  grid-template-columns: 35% 34% 31%;
+  align-items: start;
+  position: sticky;
+  top: var(--sheet-heading-height, 6rem);
+  z-index: 2;
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 0.85rem;
+  font-weight: 620;
+  line-height: 1.3;
+}
+.rain-columns > span:nth-child(2) {
+  text-align: center;
+}
+.rain-columns > span:last-child {
+  text-align: right;
+}
+.rain-columns small,
+.rain-row b small,
+.rain-row small small {
+  font-size: 0.76rem;
+  font-weight: 490;
+  line-height: 1.25;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.rain-summary {
+  white-space: pre-line;
 }
 .rain-row {
+  scroll-margin-top: 4.5rem;
   display: grid;
   align-items: center;
   grid-template-columns: 1.5fr 3.2em minmax(28px, 1fr) 5em;

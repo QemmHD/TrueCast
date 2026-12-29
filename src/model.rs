@@ -160,6 +160,7 @@ fn check_units(units: &Value) -> Result<(), String> {
         let key = id
             .strip_suffix("_ecmwf_ifs")
             .or_else(|| id.strip_suffix("_gfs_seamless"))
+            .or_else(|| id.strip_suffix("_icon_seamless"))
             .unwrap_or(id);
         let expected = match key {
             "time" | "sunrise" | "sunset" => "unixtime",
@@ -383,24 +384,53 @@ pub fn normalize_forecast(raw: &str, model: &str, now: f64) -> Result<String, St
     serde_json::to_string(&data).map_err(|_| "Invalid forecast".to_string())
 }
 
+/// Temperatures and wind are valid at the selected instant. The accumulated
+/// precipitation for that same hour is stamped at the *end* of the interval.
 #[wasm_bindgen]
-pub fn model_range(hourly: &str, index: usize) -> Option<String> {
-    let row: Value = serde_json::from_str(hourly).ok()?;
-    let values: Vec<f64> = ["ecmwf_ifs025", GFS, "icon_seamless"]
-        .iter()
-        .filter_map(|id| {
-            sample(
-                "temperature_2m",
-                &row[format!("temperature_2m_{id}")][index],
-            )
-        })
-        .collect();
-    (values.len() >= 2).then(|| {
+pub fn compare_hour(input: &str, valid_at: f64) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Response {
+        #[serde(default)]
+        hourly_units: Value,
+        hourly: Series,
+    }
+    let result: Response = serde_json::from_str(input).ok()?;
+    check_units(&result.hourly_units).ok()?;
+    let h = result.hourly;
+    if !valid_axis(&h.time, false) || valid_at.fract() != 0.0 {
+        return None;
+    }
+    let index = h.time.binary_search(&(valid_at as i64)).ok()?;
+    let mut temps = Vec::new();
+    let mut rows = Vec::new();
+    for (label, id) in [("ECMWF IFS", IFS), ("GFS", GFS), ("ICON", "icon_seamless")] {
+        let read = |quantity: &str, at: usize| {
+            let column = h.values.get(&format!("{quantity}_{id}"))?;
+            if column.len() != h.time.len() {
+                return None;
+            }
+            column
+                .get(at)
+                .copied()
+                .flatten()
+                .filter(|&v| allowed(quantity, v))
+        };
+        let temp = read("temperature_2m", index);
+        if let Some(v) = temp {
+            temps.push(v);
+        }
+        rows.push(json!({
+            "name":label, "temperature":temp,
+            "wind":read("wind_speed_10m", index),
+            "precipitation":read("precipitation", index + 1)
+        }));
+    }
+    let spread = (temps.len() >= 2).then(|| {
         json!({
-            "min":values.iter().copied().fold(f64::INFINITY,f64::min),
-            "max":values.iter().copied().fold(f64::NEG_INFINITY,f64::max),
-            "count":values.len()
+            "min":temps.iter().copied().fold(f64::INFINITY, f64::min),
+            "max":temps.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            "count":temps.len()
         })
-        .to_string()
-    })
+    });
+    Some(json!({"spread":spread,"rows":rows}).to_string())
 }

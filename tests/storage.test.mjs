@@ -12,6 +12,7 @@ test("Storage pressure only drops expired, replaceable local weather responses",
   const old = "truecast-forecast-v3-test";
   const entries = new Map([
     [old, expired],
+    ["truecast-models-v6-expired", expired],
     ["other-project-forecast", expired],
     ["truecast-places", "[]"],
     ["truecast-history-v1-city", expired],
@@ -36,6 +37,7 @@ test("Storage pressure only drops expired, replaceable local weather responses",
   });
   assert.equal(store.set("truecast-forecast-v6-new", { at: Date.now() }), true);
   assert.equal(entries.has(old), false);
+  assert.equal(entries.has("truecast-models-v6-expired"), false);
   assert.equal(
     store.set("truecast-forecast-v6-other", { at: Date.now() }),
     false,

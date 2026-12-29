@@ -66,6 +66,15 @@ export function initUI() {
   navigate();
   fitKeyboard();
   pullRefresh();
+  // Rain table dates stick just below the sheet title, including after
+  // rotation or a change in the system reading size.
+  const detail = $("detail-dialog");
+  new ResizeObserver(([{ target }]) => {
+    detail.style.setProperty(
+      "--sheet-heading-height",
+      target.offsetHeight + "px",
+    );
+  }).observe(detail.querySelector(".dialog-heading"));
   for (const dialog of document.querySelectorAll("dialog"))
     sheetGesture(dialog);
   for (const a of document.querySelectorAll("[data-nav],.app-header .brand"))

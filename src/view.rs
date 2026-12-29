@@ -136,13 +136,14 @@ impl TrueCast {
             } else {
                 svg_icon(icon_name)
             };
-            let stamp = self.label(h.time[i], "selected");
+            let time = h.time[i];
+            let stamp = self.label(time, "selected");
             let description = condition(code);
             let temperature = u.temp(temp);
             let speed = u.wind(wind);
             let _ = write!(
                 html,
-                r#"<button class="preview-hour" data-preview="{j}" style="--order:{j}" aria-label="{stamp}, {description}, {temperature}, {rain} precipitation chance, wind {speed}">
+                r#"<button class="preview-hour" data-preview="{j}" data-hour-at="{time}" style="--order:{j}" aria-label="{stamp}, {description}, {temperature}, {rain} precipitation chance, wind {speed}">
             <small>{label}</small>{wx}<strong>{reading}</strong><span class="rain-chance">{glyph}{secondary}</span></button>"#
             );
         }
@@ -169,7 +170,7 @@ impl TrueCast {
             let wx = icon(code, h.at("is_day", i) == Some(1.));
             let _ = write!(
                 html,
-                r#"<button class="hour" data-index="{j}" aria-pressed="{}" aria-label="{stamp}, {description}, {temp}, {rain} chance of precipitation">
+                r#"<button class="hour" data-index="{j}" data-hour-at="{time}" aria-pressed="{}" aria-label="{stamp}, {description}, {temp}, {rain} chance of precipitation">
             <small class="hour-day">{day}</small><small>{label}</small>{wx}<strong>{temp}</strong><small class="rain-chance">{rain}</small></button>"#,
                 j == self.selected
             );

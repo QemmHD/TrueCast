@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import init, {
   TrueCast,
   normalize_forecast,
-  model_range,
+  compare_hour,
 } from "../pkg/truecast.js";
 import { chartHourAt, CHART } from "../forecast-chart.js";
 import { createImageBuffer } from "../image-buffer.js";
@@ -41,7 +41,9 @@ function forecastSignals(raw, now) {
   return withEngine(raw, now, (app) => JSON.parse(app.signals()));
 }
 function modelTemperatureSpread(raw, i) {
-  return JSON.parse(model_range(JSON.stringify(raw), i) || "null");
+  const hourly = { time: [3600], ...raw };
+  return JSON.parse(compare_hour(JSON.stringify({ hourly }), hourly.time[i]))
+    .spread;
 }
 function suitable() {
   const d = forecast(18);
@@ -127,12 +129,48 @@ test("model spread needs multiple available models and preserves a genuine zero 
       {
         temperature_2m_gfs_seamless: [0],
         temperature_2m_icon_seamless: [5],
-        temperature_2m_ecmwf_ifs025: [null],
+        temperature_2m_ecmwf_ifs: [null],
       },
       0,
     ),
     { min: 0, max: 5, count: 2 },
   );
+});
+test("model comparison reads instantaneous fields at the hour and precipitation at its end", () => {
+  const hourly = {
+    time: [3600, 7200, 10800],
+    temperature_2m_ecmwf_ifs: [8, 9, 10],
+    wind_speed_10m_ecmwf_ifs: [5, 0, 7],
+    precipitation_ecmwf_ifs: [13, 2.54, 1.1],
+    precipitation_gfs_seamless: [0.2, null, 0],
+    precipitation_icon_seamless: [5, 0, -1],
+  };
+  const at = (t) =>
+    JSON.parse(compare_hour(JSON.stringify({ hourly }), t) || "null");
+  const slots = at(3600).rows;
+  assert.deepEqual(slots[0], {
+    name: "ECMWF IFS",
+    temperature: 8,
+    wind: 5,
+    precipitation: 2.54,
+  });
+  assert.equal(slots[1].precipitation, null);
+  assert.equal(slots[2].precipitation, 0);
+  assert.equal(at(7200).rows[2].precipitation, null);
+  assert.equal(at(10800).rows[0].precipitation, null);
+  assert.equal(at(3700), null);
+  assert.equal(
+    compare_hour(
+      JSON.stringify({
+        hourly,
+        hourly_units: { precipitation_icon_seamless: "inch" },
+      }),
+      3600,
+    ),
+    undefined,
+  );
+  hourly.time[1] += 1800;
+  assert.equal(at(3600), null);
 });
 test("calendar export uses UTC across DST, escapes text and folds UTF-8 lines", () => {
   const start = Date.parse("2026-11-01T06:00Z") / 1000,

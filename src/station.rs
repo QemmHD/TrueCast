@@ -59,13 +59,12 @@ pub fn station_report(input: &str, now: f64) -> Option<String> {
     let metar = r["source"] == "iem";
     let mut row = if metar {
         let short = id.strip_prefix('K')?;
-        if short.len() != 3
-            || obs["station"] != short
-            || obs["network"] != r["network"]
-            || obs["raw"].as_str()?.split_ascii_whitespace().next() != Some(id)
-        {
+        if short.len() != 3 || obs["station"] != short || obs["network"] != r["network"] {
             return None;
         }
+        // The decoded temperature and wind must belong to the same report
+        // as the station and UTC minute published by the feed.
+        metar_body(obs["raw"].as_str()?, id, r["metarTime"].as_str()?)?;
         // Requiring coordinates near the NWS-listed station avoids mislabeling
         // reused airport identifiers or a response for a different network.
         let delta = distance_km(
@@ -146,10 +145,11 @@ pub fn local_temperature(id: &str, km: f64, at: f64, now: f64) -> bool {
         && (-60_000.0..=2_400_000.).contains(&(now - at))
 }
 
-// Use a positive, present-weather group from the station, never a remark,
-// a vicinity report or absence of a gauge. Automated clear-sky reports
-// have a ceiling limit and are not proof that precipitation is absent.
-fn metar_condition(raw: &str, id: &str, valid: &str) -> Option<u8> {
+fn metar_body<'a>(
+    raw: &'a str,
+    id: &str,
+    valid: &str,
+) -> Option<std::str::SplitAsciiWhitespace<'a>> {
     let mut words = raw.split_ascii_whitespace();
     let mut site = words.next()?;
     if matches!(site, "METAR" | "SPECI") {
@@ -158,6 +158,14 @@ fn metar_condition(raw: &str, id: &str, valid: &str) -> Option<u8> {
     if site != id || words.next()? != valid || valid.len() != 7 || !valid.ends_with('Z') {
         return None;
     }
+    Some(words)
+}
+
+// Use a positive, present-weather group from the station, never a remark,
+// a vicinity report or absence of a gauge. Automated clear-sky reports
+// have a ceiling limit and are not proof that precipitation is absent.
+fn metar_condition(raw: &str, id: &str, valid: &str) -> Option<u8> {
+    let words = metar_body(raw, id, valid)?;
     let mut sky = None;
     let mut phenomenon = None;
     for w in words.take_while(|w| !matches!(*w, "RMK" | "TEMPO" | "BECMG" | "NOSIG")) {
@@ -318,13 +326,17 @@ mod tests {
     #[test]
     fn metar_must_match_airport_and_cannot_prove_zero_rain() {
         let mut row = json!({"id":"KABC","source":"iem","km":2.8,"at":10000000,
-     "lat":35.86,"lon":-83.53,"network":"TN_ASOS",
+     "lat":35.86,"lon":-83.53,"network":"TN_ASOS","metarTime":"100900Z",
      "report":{"station":"ABC","network":"TN_ASOS","raw":"KABC 100900Z AUTO","tmpf":41.0,
      "lat":35.858,"lon":-83.526,"phour":0.0}});
         let read = |v: &Value| station_report(&v.to_string(), 10_001_000.);
         let data: Value = serde_json::from_str(&read(&row).unwrap()).unwrap();
         assert_eq!(data["temperature"], 5.);
         assert!(data["precipitation"].is_null());
+        row["report"]["raw"] = json!("KABC 100840Z AUTO");
+        assert!(read(&row).is_none());
+        row["report"]["raw"] = json!("SPECI KABC 100900Z AUTO");
+        assert!(read(&row).is_some());
         row["report"]["station"] = json!("BAD");
         assert!(read(&row).is_none());
         row["report"]["station"] = json!("ABC");

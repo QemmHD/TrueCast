@@ -59,9 +59,14 @@ const iso = (t) => new Date(t).toISOString(),
         u.searchParams.has("forecast_hours") &&
         u.searchParams.has("models")
       ) {
+        assert.equal(
+          u.searchParams.get("models"),
+          "ecmwf_ifs,gfs_seamless,icon_seamless",
+        );
+        assert.ok(Number(u.searchParams.get("forecast_hours")) >= 73);
         const h = data().hourly;
         for (const [id, value] of [
-          ["ecmwf_ifs025", 0],
+          ["ecmwf_ifs", 0],
           ["gfs_seamless", 5],
           ["icon_seamless", 3],
         ])
@@ -70,7 +75,9 @@ const iso = (t) => new Date(t).toISOString(),
             ["wind_speed_10m", 10],
             ["precipitation", 0.1],
           ])
-            h[`${key}_${id}`] = h.time.map(() => val);
+            h[`${key}_${id}`] = h.time.map((_, i) =>
+              key === "precipitation" ? (i % 10) * 2.54 : val,
+            );
         return r.fulfill({ json: { hourly: h } });
       }
       weatherCalls++;
@@ -129,14 +136,12 @@ const iso = (t) => new Date(t).toISOString(),
     await p.addStyleTag({
       content: ":root{--safe-top:59px;--safe-bottom:34px}",
     });
-    const home = await p
-      .locator("#main")
-      .evaluate((n) => ({
-        end: document.querySelector(".hour-preview").getBoundingClientRect()
-          .bottom,
-        bottom: n.getBoundingClientRect().bottom,
-        overflow: n.scrollWidth - n.clientWidth,
-      }));
+    const home = await p.locator("#main").evaluate((n) => ({
+      end: document.querySelector(".hour-preview").getBoundingClientRect()
+        .bottom,
+      bottom: n.getBoundingClientRect().bottom,
+      overflow: n.scrollWidth - n.clientWidth,
+    }));
     assert.ok(
       home.end <= home.bottom && home.overflow <= 1,
       JSON.stringify(home),
@@ -205,6 +210,25 @@ const iso = (t) => new Date(t).toISOString(),
     await p.locator("#compare-models").click();
     await p.waitForFunction(
       () => document.querySelectorAll(".model-table tbody tr").length === 3,
+    );
+    const selectedStart = Number(
+      await p.locator("#selected-date").getAttribute("data-valid-at"),
+    );
+    const endIndex = data().hourly.time.indexOf(selectedStart + 3600);
+    assert.ok(endIndex > 0);
+    const amount = ((endIndex % 10) / 10).toFixed(2) + " in";
+    assert.equal(
+      await p
+        .locator(".model-table tbody tr")
+        .first()
+        .locator("td")
+        .nth(1)
+        .innerText(),
+      amount,
+    );
+    assert.match(
+      await p.locator("#detail-content").innerText(),
+      /Precipitation covers/,
     );
     assert.match(await p.locator(".model-spread").innerText(), /32° to 41°/);
     assert.match(

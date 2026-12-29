@@ -31,6 +31,7 @@ let now = epoch,
   rain = 65,
   latest = epoch - 300000,
   stale = false,
+  airportDown = false,
   older = false,
   manualModel;
 async function respond(r) {
@@ -122,6 +123,8 @@ async function respond(r) {
     });
   }
   if (u.hostname === "mesonet.agron.iastate.edu") {
+    if (airportDown)
+      return r.fulfill({ status: 503, body: "Temporarily unavailable" });
     return send({
       data: [
         {
@@ -260,9 +263,12 @@ async function main() {
     assert.match(await read("#change-brief"), /7:45\s*AM.*8:00\s*AM.*55%/);
     await click(".weather-brief");
     await until("#point-radar", "Radar echo at pin");
-    assert.match(await read(".rain-list .rain-row:first-child"), /7–8\s*AM/);
     assert.match(
-      await read(".rain-list .rain-row:first-child"),
+      await read(".rain-day:first-child .rain-row:first-child"),
+      /7–8\s*AM/,
+    );
+    assert.match(
+      await read(".rain-day:first-child .rain-row:first-child"),
       /0.1(?:0)? in/,
     );
     assert.match(
@@ -278,6 +284,25 @@ async function main() {
       /Amount unavailable/,
     );
     assert.equal(await p.locator(".quarter").count(), 8);
+    assert.equal(await p.locator(".rain-row").count(), 24);
+    assert.equal(await p.locator(".rain-day").count(), 2);
+    assert.match(
+      await read(".rain-day:first-child h3"),
+      /Today[^]*Mon, Nov 16[^]*Chance[^]*By source[^]*Amount[^]*GFS/,
+    );
+    assert.match(
+      await read(".rain-day:last-child h3"),
+      /Tomorrow[^]*Tue, Nov 17[^]*Chance[^]*NWS/,
+    );
+    assert.equal(
+      await p.locator(".rain-row b small").nth(1).textContent(),
+      "GFS",
+    );
+    assert.match(
+      await p.locator(".rain-row").first().getAttribute("aria-label"),
+      /Mon, Nov 16[^]*55% chance from NWS[^]*from NOAA GFS/,
+    );
+    assert.match(await read(".rain-summary"), /Full-day amount · NOAA GFS/);
     await p.locator(".rain-row").nth(2).click();
     await until("#selected-model", "NWS");
     const at = await p.locator("#selected-date").getAttribute("data-valid-at");
@@ -299,7 +324,14 @@ async function main() {
       [stats.forecast, stats.national, stats.short, stats.current],
       [1, 1, 1, 0],
     );
+    // A temporary airport-feed outage leaves only a 12-minute older NWS
+    // report. Never roll the displayed reading back to that report.
+    airportDown = true;
     await jump(726000);
+    await until("#freshness", "Last report KGKT");
+    assert.match(await read("#model-time"), /7:32\s*AM/);
+    assert.equal(await read("#temperature"), "62°");
+    airportDown = false;
     await p.waitForFunction(() =>
       Object.keys(localStorage).some(
         (k) =>
@@ -313,8 +345,61 @@ async function main() {
       [1, 1, 2, 1],
     );
     assert.equal(await read("#selected-value"), "65%");
+    // A currently visible late afternoon row must not shift by an hour
+    // when 7 AM expires. An expanded interval list must survive as well.
+    await click("[data-nav=today]");
+    await click(".weather-brief");
+    await until(".rain-day:first-child h3", "Today");
+    await p.locator(".short-range details summary").click();
+    const focusHour = (initial + 10 * hour) / 1000;
+    const hourRow = p.locator('.rain-row[data-start="' + focusHour + '"]');
+    const beforeTop = await hourRow.evaluate((row) => {
+      const dialog = row.closest("dialog");
+      const box = dialog.getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      dialog.scrollTop +=
+        bounds.top + bounds.height / 2 - (box.top + box.height / 2);
+      row.focus({ preventScroll: true });
+      return row.getBoundingClientRect().top;
+    });
     rain = 85;
     await jump(902000);
+    await until(".rain-list", "85%");
+    await until("#freshness", "Observed KGKT");
+    // Read focus and geometry together from the live DOM. A second source
+    // can finish while Playwright is resolving a handle to the prior row.
+    const position = await p.evaluate((when) => {
+      const row = document.querySelector(
+        '.rain-row[data-start="' + when + '"]',
+      );
+      return {
+        top: row.getBoundingClientRect().top,
+        focused: row === document.activeElement,
+        expanded: document.querySelector(".short-range details").open,
+        gap:
+          row.closest(".rain-day").querySelector("h3").getBoundingClientRect()
+            .top -
+          document
+            .querySelector("#detail-dialog .dialog-heading")
+            .getBoundingClientRect().bottom,
+      };
+    }, focusHour);
+    assert.ok(
+      Math.abs(position.top - beforeTop) < 2,
+      "Rain list moved after refresh " +
+        JSON.stringify({ beforeTop, position }),
+    );
+    assert.ok(
+      Math.abs(position.gap) < 2,
+      "Date separated from the sheet title",
+    );
+    assert.equal(position.focused, true);
+    assert.equal(position.expanded, true);
+    await click("#close-detail");
+    await click("[data-nav=forecast]");
+    console.log(
+      "PASS rain table day and sources, focused hour, scroll position and expanded intervals through rollover",
+    );
     await until("#selected-value", "85%");
     assert.equal(
       await p.locator("#selected-date").getAttribute("data-valid-at"),
@@ -371,6 +456,44 @@ async function main() {
     await click("#forecast-changes");
     await until(".forecast-history", "Radar estimated precipitation");
     await click("#close-detail");
+    // Keep a browsed, focused hour at the same on-screen position even
+    // when an earlier hour expires. The two strips use different widths.
+    for (const [route, rail, selector] of [
+      ["forecast", "#hours", ".hour"],
+      ["today", "#preview-hours", ".preview-hour"],
+    ]) {
+      await click("[data-nav=" + route + "]");
+      const item = p.locator(rail + " " + selector).nth(12);
+      if (route === "forecast") await item.click();
+      const seen = await item.evaluate((el) => {
+        el.scrollIntoView({
+          inline: "center",
+          block: "nearest",
+          behavior: "instant",
+        });
+        el.focus({ preventScroll: true });
+        return { at: el.dataset.hourAt, left: el.getBoundingClientRect().left };
+      });
+      latest = now + hour;
+      await jump(hour);
+      await p.waitForFunction(
+        ({ sel, at }) =>
+          document.querySelectorAll(sel)[11]?.dataset.hourAt === at,
+        { sel: rail + " " + selector, at: seen.at },
+      );
+      const again = await p.evaluate(() => ({
+        at: document.activeElement.dataset.hourAt,
+        left: document.activeElement.getBoundingClientRect().left,
+      }));
+      assert.equal(again.at, seen.at, route + " focus changed hour");
+      assert.ok(
+        Math.abs(again.left - seen.left) < 2,
+        route + " moved focused hour " + JSON.stringify({ seen, again }),
+      );
+    }
+    console.log(
+      "PASS focused hour and horizontal position on Today and Forecast after the clock advances",
+    );
     await click("[data-nav=settings]");
     await p.locator("#model").selectOption("ecmwf_ifs");
     await until("#model-note", "ECMWF IFS");

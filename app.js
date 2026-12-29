@@ -7,7 +7,7 @@ import init, {
   choose_model,
   model_name,
   forecast_url,
-  model_range,
+  compare_hour,
   uv_label,
   compass,
 } from "./pkg/truecast.js";
@@ -364,12 +364,14 @@ function render() {
   renderPlan();
   renderAir();
   if ($("detail-dialog").open && detailType && detailType !== "alerts") {
-    const scroll = $("detail-dialog").scrollTop;
-    if (detailType.startsWith("day:"))
-      showDay(Number(detailType.split(":")[1]));
-    else if (detailType === "rain") updateRainDetails();
-    else showDetail(detailType);
-    $("detail-dialog").scrollTop = scroll;
+    if (detailType === "rain") updateRainDetails();
+    else {
+      const scroll = $("detail-dialog").scrollTop;
+      if (detailType.startsWith("day:"))
+        showDay(Number(detailType.split(":")[1]));
+      else showDetail(detailType);
+      $("detail-dialog").scrollTop = scroll;
+    }
   }
   renderedStart = start();
   renderedDay = k;
@@ -1080,24 +1082,46 @@ function updateAlertBadge() {
   }
   alertViewSignature = signature;
 }
-function keepView(renderContent) {
-  const elements = [
-    document.querySelector("main"),
-    $("hours"),
-    $("preview-hours"),
-  ];
-  const positions = elements.map((el) => [el.scrollLeft, el.scrollTop]);
-  const focused = document.activeElement;
-  const focusedHour = focused?.matches?.(".hour")
-    ? Number(focused.dataset.index)
-    : null;
-  renderContent();
-  if (focusedHour !== null)
-    $("hours").children[focusedHour]?.focus({ preventScroll: true });
-  elements.forEach((el, i) => {
-    el.scrollLeft = positions[i][0];
-    el.scrollTop = positions[i][1];
+function keepView(
+  renderContent,
+  elements = [$("main"), $("hours"), $("preview-hours")],
+) {
+  // A timestamp survives an hourly rollover, including a repeated local
+  // hour. A column index or a scroll offset on its own does not.
+  const focus = document.activeElement;
+  const saved = elements.map((el) => {
+    const x = el.scrollLeft,
+      y = el.scrollTop;
+    if (el.id === "main") return { el, x, y };
+    const center = el.getBoundingClientRect().left + el.clientWidth / 2;
+    const anchor =
+      x > 0 &&
+      [...el.querySelectorAll("[data-hour-at]")].find(
+        (b) => b.getBoundingClientRect().right >= center,
+      );
+    return {
+      el,
+      x,
+      y,
+      focus: el.contains(focus) ? focus.dataset.hourAt : null,
+      at: anchor?.dataset?.hourAt,
+      left: anchor && anchor.getBoundingClientRect().left,
+    };
   });
+  renderContent();
+  for (const s of saved) {
+    const { el, x, y } = s;
+    const button = (at) => el.querySelector('[data-hour-at="' + at + '"]');
+    if (s.focus)
+      (button(s.focus) || el.querySelector("[data-hour-at]"))?.focus({
+        preventScroll: true,
+      });
+    const anchor = s.at && button(s.at);
+    el.scrollLeft = anchor
+      ? el.scrollLeft + anchor.getBoundingClientRect().left - s.left
+      : x;
+    el.scrollTop = y;
+  }
 }
 function currentAlerts(state) {
   const body = state.data;
@@ -1311,9 +1335,7 @@ function reconcile(rollover = false) {
     if (!sameCurrent) {
       engine.set_current(JSON.stringify(current));
       renderCurrent();
-      const x = $("preview-hours").scrollLeft;
-      renderPreview();
-      $("preview-hours").scrollLeft = x;
+      keepView(renderPreview, [$("preview-hours")]);
       if (detailType === "rain") updateRainDetails();
       else if (
         $("detail-dialog").open &&
@@ -1944,6 +1966,17 @@ function updateRainDetails() {
   if (!dialog.open || detailType !== "rain" || !data) return;
   const scroll = dialog.scrollTop;
   const content = $("detail-content");
+  // At an hour boundary the first row expires. Preserve the actual hour
+  // in view, even if new guidance changes the height of the text above it.
+  const rect = dialog.getBoundingClientRect();
+  const middle = rect.top + rect.height / 2;
+  const visible =
+    scroll > 0 &&
+    [...content.querySelectorAll(".rain-row")].find((row) => {
+      const box = row.getBoundingClientRect();
+      return box.top <= middle && box.bottom > middle;
+    });
+  const previousTop = visible && visible.getBoundingClientRect().top;
   const expanded = content.querySelector("details")?.open;
   const focus = document.activeElement;
   const selector = focus.matches(".rain-row")
@@ -1958,6 +1991,12 @@ function updateRainDetails() {
   if (expanded && details) details.open = true;
   if (selector) content.querySelector(selector)?.focus({ preventScroll: true });
   dialog.scrollTop = scroll;
+  if (visible) {
+    const row = content.querySelector(
+      '[data-start="' + visible.dataset.start + '"]',
+    );
+    if (row) dialog.scrollTop += row.getBoundingClientRect().top - previousTop;
+  }
 }
 function startEcho() {
   if (
@@ -2250,53 +2289,49 @@ $("compare-models").onclick = async () => {
   content.append(node("p", "Loading independent model guidance…", "muted"));
   sheet("Compare models", content, "SAME HOUR · DIFFERENT GUIDANCE");
   const request = generation;
-  const key = `truecast-models-${place.latitude}-${place.longitude}`;
+  const key = "truecast-models-v6-" + place.latitude + "-" + place.longitude;
   try {
     const cached = store.get(key, null);
     const params = new URLSearchParams({
       latitude: place.latitude,
       longitude: place.longitude,
       hourly: "temperature_2m,precipitation,wind_speed_10m",
-      models: "ecmwf_ifs025,gfs_seamless,icon_seamless",
-      forecast_hours: 72,
+      models: "ecmwf_ifs,gfs_seamless,icon_seamless",
+      // Include the end of hour 72 and allow a cached response to span
+      // the next local hour while it is still within the 15-minute TTL.
+      forecast_hours: 74,
       timeformat: "unixtime",
       timezone: "auto",
     });
-    const result =
-      cached && Date.now() - cached.at < 900000
-        ? cached
-        : {
-            at: Date.now(),
-            body: await json(
-              `https://api.open-meteo.com/v1/forecast?${params}`,
-            ),
-          };
-    if (!Array.isArray(result.body.hourly?.time))
-      throw new Error("Incomplete model guidance");
-    store.set(key, result);
+    const decode = (body) =>
+      JSON.parse(compare_hour(JSON.stringify(body), validAt) || "null");
+    let result = cached;
+    const age = Date.now() - cached?.at;
+    let comparison =
+      age >= 0 &&
+      age < 900000 &&
+      cached?.body?.hourly?.time?.includes?.(validAt + 3600)
+        ? decode(cached.body)
+        : null;
+    if (!comparison) {
+      const body = await json(
+        "https://api.open-meteo.com/v1/forecast?" + params,
+      );
+      comparison = decode(body);
+      if (!comparison) throw new Error("No comparison for this hour");
+      result = { at: Date.now(), body };
+      store.set(key, result);
+    }
     if (
       request !== generation ||
       !$("detail-dialog").open ||
       $("detail-title").textContent !== "Compare models"
     )
       return;
-    const h = result.body.hourly,
-      index = h.time.indexOf(validAt);
-    content.replaceChildren();
-    if (index < 0) {
-      content.append(
-        node(
-          "p",
-          "This valid hour is outside the available model comparison. Select an earlier hour.",
-          "muted",
-        ),
-      );
-      return;
-    }
-    content.append(
-      node("p", `${day(validAt)} · ${time(validAt)}`, "detail-summary"),
+    const { spread, rows } = comparison;
+    content.replaceChildren(
+      node("p", stamp(validAt, data.timezone, "selected"), "detail-summary"),
     );
-    const spread = JSON.parse(model_range(JSON.stringify(h), index) || "null");
     if (spread) {
       const summary = node("div", null, "model-spread");
       summary.append(
@@ -2312,32 +2347,32 @@ $("compare-models").onclick = async () => {
     const table = node("table", null, "model-table"),
       head = node("thead"),
       row = node("tr");
-    ["Model", "Temp", "Rain / hr", "Wind"].forEach((label) =>
+    ["Model", "Temp", "Precip.", "Wind"].forEach((label) =>
       row.append(node("th", label)),
     );
     head.append(row);
     table.append(head);
     const body = node("tbody");
-    [
-      ["ECMWF IFS", "ecmwf_ifs025"],
-      ["GFS", "gfs_seamless"],
-      ["ICON", "icon_seamless"],
-    ].forEach(([label, id]) => {
+    for (const row of rows) {
       const r = node("tr");
       r.append(
-        node("th", label),
-        node("td", temp(h[`temperature_2m_${id}`]?.[index])),
-        node("td", rain(h[`precipitation_${id}`]?.[index])),
-        node("td", wind(h[`wind_speed_10m_${id}`]?.[index])),
+        node("th", row.name),
+        node("td", temp(row.temperature)),
+        node("td", rain(row.precipitation)),
+        node("td", wind(row.wind)),
       );
       body.append(r);
-    });
+    }
     table.append(body);
     content.append(
       table,
       node(
         "p",
-        "Models can disagree because their grids, physics and update times differ. Agreement is not an accuracy guarantee. These values are independent model guidance, not observed conditions.",
+        "Precipitation covers " +
+          stamp(validAt, data.timezone, "zoned") +
+          " to " +
+          stamp(validAt + 3600, data.timezone, "zoned") +
+          ". Temperature and wind apply at the start of the hour. Each model forecasts independently.",
         "fine",
       ),
       node(

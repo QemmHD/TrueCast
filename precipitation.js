@@ -176,6 +176,78 @@ export function shortOutlook(hours, steps, time) {
   };
 }
 
+// Group by the start of the precipitation interval in the selected city.
+// A day can contain 23 or 25 hours. Never split after a fixed row count.
+function rainTable(hours, zone, today, tomorrow, openHour) {
+  const list = node("div", null, "rain-list");
+  const groups = new Map();
+  hours.forEach((h, index) => {
+    const key = stamp(h.start, zone, "key");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ ...h, index });
+  });
+  const shortName = (name) => name.replace(/^NOAA |^ECMWF /, "");
+  for (const [key, rows] of groups) {
+    const day = node("section", null, "rain-day");
+    const heading = node("h3", null, "rain-columns");
+    const date = stamp(rows[0].start, zone, "date");
+    const sources = new Set(rows.map((h) => h.source));
+    const models = new Set(rows.map((h) => h.model));
+    function column(title, caption) {
+      const label = node("span", title);
+      label.append(node("small", caption));
+      heading.append(label);
+    }
+    column(
+      key === today ? "Today" : key === tomorrow ? "Tomorrow" : "Hour",
+      date,
+    );
+    column(
+      "Chance",
+      sources.size === 1 ? shortName(rows[0].source) : "By source",
+    );
+    column("Amount", models.size === 1 ? shortName(rows[0].model) : "By model");
+    const body = node("div");
+    for (const h of rows) {
+      const b = node("button", null, "rain-row");
+      const percent = Number.isFinite(h.chance)
+        ? Math.round(h.chance) + "%"
+        : "—";
+      const chance = node("b", percent);
+      const amount = node("small", h.amount);
+      if (sources.size > 1) chance.append(node("small", shortName(h.source)));
+      if (models.size > 1) amount.append(node("small", shortName(h.model)));
+      const bar = node("i");
+      bar.style.setProperty("--chance", (h.chance || 0) + "%");
+      bar.setAttribute("aria-hidden", "true");
+      if (h.chance == null) bar.className = "unknown";
+      b.append(node("span", h.time), chance, bar, amount);
+      b.dataset.start = String(h.start);
+      b.title =
+        h.kind + " · Chance from " + h.source + " · Amount from " + h.model;
+      b.setAttribute(
+        "aria-label",
+        [
+          date,
+          h.time,
+          h.kind,
+          (percent === "—" ? "Chance unavailable" : percent + " chance") +
+            " from " +
+            h.source,
+          (h.amount === "—" ? "Amount unavailable" : h.amount) +
+            " from " +
+            h.model,
+        ].join(", "),
+      );
+      b.onclick = () => openHour(h.index);
+      body.append(b);
+    }
+    day.append(heading, body);
+    list.append(day);
+  }
+  return list;
+}
+
 export function rainDetails({
   engine,
   data,
@@ -312,7 +384,7 @@ export function rainDetails({
     node("h3", "Hourly chances"),
     node(
       "p",
-      "Each percentage covers the hour shown. Amounts are the model’s estimate of rain and melted snow.",
+      "Each chance covers one hour. The amount is a model estimate of rain and melted snow. A zero estimate can still come with a chance of rain.",
       "fine",
     ),
   );
@@ -326,7 +398,7 @@ export function rainDetails({
         "fine",
       ),
     );
-    const diff = hours.slice(0, 12).find((h) => {
+    const diff = hours.find((h) => {
       const other =
         base.hourly.precipitation_probability[base.hourly.time.indexOf(h.end)];
       return (
@@ -344,6 +416,8 @@ export function rainDetails({
         node(
           "p",
           "Guidance differs for " +
+            stamp(diff.start, data.timezone, "date") +
+            ", " +
             diff.time +
             ". NWS gives " +
             diff.chance +
@@ -357,46 +431,29 @@ export function rainDetails({
       );
     }
   }
-  const list = node("div", null, "rain-list");
-  let date = at;
-  hours.forEach((h, i) => {
-    const key = stamp(h.start, data.timezone, "key");
-    if (date !== key)
-      list.append(node("h3", stamp(h.start, data.timezone, "date")));
-    date = key;
-    const b = node("button", null, "rain-row");
-    b.append(
-      node("span", h.time),
-      node("b", Number.isFinite(h.chance) ? Math.round(h.chance) + "%" : "—"),
-    );
-    const bar = node("i");
-    bar.style.setProperty("--chance", (h.chance || 0) + "%");
-    bar.setAttribute("aria-hidden", "true");
-    if (h.chance == null) bar.className = "unknown";
-    b.append(bar, node("small", h.amount));
-    b.dataset.start = String(h.start);
-    b.title =
-      h.kind + " · Chance from " + h.source + " · Amount from " + h.model;
-    b.onclick = () => openHour(i);
-    list.append(b);
-  });
-  content.append(list);
   const daily = data.daily;
+  const tomorrow = stamp(daily.time[today + 1] + 43200, data.timezone, "key");
+  content.append(rainTable(hours, data.timezone, at, tomorrow, openHour));
+  // This summary belongs to the current calendar day. The table above
+  // usually ends on the following day, after the local midnight boundary.
   const chance = daily.precipitation_probability_max[today];
-  content.append(
-    node(
-      "p",
-      dailyChance(data, today) +
-        " · " +
-        (Number.isFinite(chance) ? Math.round(chance) + "%" : "—") +
-        ". " +
-        model_name(data.daily_models[today]) +
-        " projects " +
-        units.rain(daily.precipitation_sum[today]) +
-        " over the full day.",
-      "fine",
-    ),
-  );
+  const amount = daily.precipitation_sum[today];
+  const model = model_name(data.daily_models[today]);
+  if (Number.isFinite(chance) || Number.isFinite(amount)) {
+    const lines = [];
+    if (Number.isFinite(chance)) {
+      lines.push(dailyChance(data, today) + " · " + Math.round(chance) + "%");
+    }
+    if (Number.isFinite(amount))
+      lines.push("Full-day amount · " + model + " · " + units.rain(amount));
+    content.append(
+      node(
+        "h3",
+        "Today · " + stamp(daily.time[today] + 43200, data.timezone, "date"),
+      ),
+      node("p", lines.join("\n"), "fine rain-summary"),
+    );
+  }
   const names = [...new Set(hours.map((h) => h.source))];
   const models = [...new Set(hours.map((h) => h.model))];
   content.append(
@@ -416,7 +473,7 @@ export function dailyChance(data, i) {
   return data.nws_days?.[i]
     ? stamp(data.daily.time[i] + 43200, data.timezone, "key") ===
       stamp(Date.now() / 1000, data.timezone, "key")
-      ? "Remaining peak · NWS"
+      ? "Peak through midnight · NWS"
       : "Peak hourly chance · NWS"
     : "Peak hourly chance · " + model_name(data.daily_models[i]);
 }

@@ -9,7 +9,7 @@ function removeExpiredResponses(storage, except) {
     [/^truecast-(conditions|air|observation)-v\d+-/, 3600000],
     [/^truecast-(qpe|rrfs|alerts)-v\d+-/, 5400000],
     [/^truecast-(nws-hours-v\d+|stations|nws-point|past-v\d+)-/, 21600000],
-    [/^truecast-radar-pin-/, 900000],
+    [/^truecast-(radar-pin|models-v6)-/, 900000],
   ];
   let reclaimed = false;
   for (let i = storage.length - 1; i >= 0; i--) {
