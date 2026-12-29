@@ -51,6 +51,8 @@ syncInstall();
 let workerRegistration;
 let applyingUpdate = false;
 let manualUpdate = false;
+let touched = false;
+const build = document.querySelector('meta[name="truecast-build"]')?.content;
 function updateReady(registration, worker) {
   workerRegistration = registration;
   if (
@@ -70,16 +72,27 @@ function applyUpdate(registration, candidate) {
   document.getElementById("update-status").textContent = "Applying update…";
   const activate = () => waiting.postMessage({ type: "ACTIVATE_UPDATE" });
   activate();
-  // A suspended tab or an installing worker can miss the first message.
-  // Only retry the same waiting worker, never a later release.
+  // A browser may keep the old controller busy with startup requests.
+  // Releasing this document lets a pending activation finish. Allow only
+  // one retry per build in the tab, never during a search or other gesture.
   setTimeout(() => {
     if (
-      applyingUpdate &&
-      registration.waiting === waiting &&
-      waiting.state === "installed"
+      !applyingUpdate ||
+      registration.waiting !== waiting ||
+      waiting.state !== "installed"
     )
-      activate();
-  }, 3500);
+      return;
+    activate();
+    if ((touched && !manualUpdate) || document.hidden || !build) return;
+    try {
+      const key = "truecast-update-retry";
+      if (sessionStorage.getItem(key) === build) return;
+      sessionStorage.setItem(key, build);
+    } catch {
+      return;
+    }
+    location.reload();
+  }, 4000);
   setTimeout(() => {
     if (
       applyingUpdate &&
@@ -95,13 +108,11 @@ function applyUpdate(registration, candidate) {
 }
 if ("serviceWorker" in navigator && window.isSecureContext) {
   const sw = navigator.serviceWorker;
-  const build = document.querySelector('meta[name="truecast-build"]')?.content;
-  let touched = false,
-    reloading = false;
+  let reloading = false;
   const interacting = () => {
     touched = true;
   };
-  for (const type of ["pointerdown", "keydown", "input"])
+  for (const type of ["pointerdown", "keydown", "input", "wheel", "touchstart"])
     addEventListener(type, interacting, { once: true, capture: true });
   const reload = () => {
     if (reloading) return;
@@ -125,10 +136,18 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
         "An update is installed. Reopen TrueCast to use it.";
   });
   sw.addEventListener("controllerchange", () => {
-    if (applyingUpdate && (!touched || manualUpdate)) reload();
-    else version();
+    const worker = sw.controller;
+    if (!worker) return;
+    function switched() {
+      if (worker.state === "activating") return;
+      worker.removeEventListener("statechange", switched);
+      if (worker !== sw.controller || worker.state !== "activated") return;
+      if (applyingUpdate && (!touched || manualUpdate)) reload();
+      else version();
+    }
+    worker.addEventListener("statechange", switched);
+    switched();
   });
-  version();
   // An update started during a previous visit may still be downloading.
   // Subscribe to its completion before registering the next check. A newly
   // discovered update during this session simply waits for the next launch.
@@ -144,27 +163,34 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
       if (candidate.state !== "installed") return;
       candidate.removeEventListener("statechange", ready);
       if (applyingUpdate) return;
-      if (!touched && !document.hidden) applyUpdate(registration, candidate);
-      else updateReady(registration, candidate);
+      // Let the old worker finish serving the initial render and its
+      // resources. A gesture during this grace period defers the update.
+      setTimeout(() => {
+        if (applyingUpdate || registration.waiting !== candidate) return;
+        if (!touched && !document.hidden) applyUpdate(registration, candidate);
+        else updateReady(registration, candidate);
+      }, 500);
     }
     candidate.addEventListener("statechange", ready);
     ready();
   };
-  sw.getRegistration("./")
-    .then(resumeUpdate)
-    .catch(() => {});
   window.addEventListener("load", async () => {
     try {
+      // Finish loading this shell before changing controllers. In particular,
+      // do not race another register() with activation of a waiting version.
+      const prior = await sw.getRegistration("./");
+      if (prior?.active) {
+        workerRegistration = prior;
+        resumeUpdate(prior);
+        if (applyingUpdate || prior.waiting || prior.installing) return;
+      }
       const registration = await sw.register("./sw.js", {
         scope: "./",
         updateViaCache: "none",
       });
       workerRegistration = registration;
-      if (registration.waiting && !applyingUpdate) {
-        if (!touched) applyUpdate(registration);
-        else updateReady(registration);
-      }
-      version();
+      if (registration.waiting && !applyingUpdate) updateReady(registration);
+      if (!applyingUpdate) version();
       registration.addEventListener("updatefound", () => {
         const worker = registration.installing;
         worker?.addEventListener("statechange", () => {
