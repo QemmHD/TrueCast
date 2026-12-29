@@ -2,12 +2,12 @@
   "id": "./",
   "name": "TrueCast Weather",
   "short_name": "TrueCast",
-  "description": "TrueCast: local forecasts, observed radar, official warnings and tropical tracking.",
+  "description": "Local weather, precipitation timing, radar and official warnings.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#080e1a",
-  "theme_color": "#080e1a",
+  "background_color": "#090f1b",
+  "theme_color": "#090f1b",
   "lang": "en",
   "icons": [
     {

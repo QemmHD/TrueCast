@@ -45,9 +45,17 @@ export class RefreshResource {
       Number.isFinite(cached.at) &&
       cached.at <= now() + 60000 &&
       now() - cached.at <= maxAge &&
-      validate(cached.body)
+      this.accepts(cached.body)
     )
       this.entry = cached;
+  }
+  accepts(body, previous) {
+    try {
+      return Boolean(this.validate(body, previous));
+    } catch {
+      // Treat invalid local storage like any other unusable source response.
+      return false;
+    }
   }
   interval() {
     return typeof this.ttl === "function"
@@ -88,12 +96,15 @@ export class RefreshResource {
     if (!this.disposed) this.onState(this.snapshot());
   }
   due() {
+    if (this.error) return this.now() >= this.retryAt;
     return (
       !this.snapshot().data ||
       this.now() >=
         Math.max(
           this.entry.at + this.interval(),
-          this.respectExpiry ? this.entry.expiresAt || 0 : 0,
+          this.respectExpiry && Number.isFinite(this.entry.expiresAt)
+            ? this.entry.expiresAt
+            : 0,
         )
     );
   }
@@ -115,7 +126,7 @@ export class RefreshResource {
         const result = await this.loader({ signal: this.controller.signal });
         if (this.disposed) return this.snapshot();
         const body = result?.body ?? result;
-        if (!this.validate(body))
+        if (!this.accepts(body, this.snapshot().data))
           throw new Error("The source returned incomplete or invalid data");
         this.entry = {
           at: this.now(),
@@ -181,6 +192,8 @@ export function freshnessText(
 ) {
   if (snapshot.data?.unsupported)
     return "Not covered · consult your local authority";
+  if (snapshot.data?.missing)
+    return "No recent report · Checked " + time(snapshot.checkedAt);
   if (!snapshot.data)
     return snapshot.refreshing ? `Updating ${label}…` : `${label} unavailable`;
   const state = snapshot.offline

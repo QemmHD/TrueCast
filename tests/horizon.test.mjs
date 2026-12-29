@@ -1,16 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import {
-  rankWindows,
-  forecastSignals,
-  modelTemperatureSpread,
-  windowCalendar,
-} from "../weather-intelligence.js";
+import { windowCalendar } from "../weather-intelligence.js";
+import { readFile } from "node:fs/promises";
+import init, {
+  TrueCast,
+  normalize_forecast,
+  model_range,
+} from "../pkg/truecast.js";
 import { chartHourAt, CHART } from "../forecast-chart.js";
 import { createImageBuffer } from "../image-buffer.js";
 const require = createRequire(import.meta.url),
   { forecast, epoch } = require("./fixtures.cjs");
+await init({
+  module_or_path: await readFile(
+    new URL("../pkg/truecast_bg.wasm", import.meta.url),
+  ),
+});
+function withEngine(raw, now, fn) {
+  const normalized = normalize_forecast(
+    JSON.stringify(raw),
+    "gfs_seamless",
+    now / 1000,
+  );
+  const app = new TrueCast(normalized, now / 1000, 0, true, true);
+  try {
+    return fn(app);
+  } finally {
+    app.free();
+  }
+}
+function rankWindows(raw, { now, duration = 2, priority = "balanced" }) {
+  return withEngine(
+    raw,
+    now,
+    (app) => JSON.parse(app.plan("walk", duration, priority)).windows,
+  );
+}
+function forecastSignals(raw, now) {
+  return withEngine(raw, now, (app) => JSON.parse(app.signals()));
+}
+function modelTemperatureSpread(raw, i) {
+  return JSON.parse(model_range(JSON.stringify(raw), i) || "null");
+}
 function suitable() {
   const d = forecast(18);
   d.hourly.precipitation = d.hourly.time.map(() => 0);
@@ -64,7 +96,10 @@ test("missing rain data, nighttime, storms and gaps cannot produce a complete ou
   d.hourly.is_day[13] = 1;
   d.hourly.is_day[14] = 1;
   d.hourly.time[14] += 3600;
-  assert.equal(rankWindows(d, { now: epoch, duration: 2 }).length, 0);
+  assert.throws(
+    () => rankWindows(d, { now: epoch, duration: 2 }),
+    /missing or duplicate times/i,
+  );
 });
 test("forecast signals preserve unknown rain and do not turn missing values into a dry forecast", () => {
   const d = suitable();
@@ -79,7 +114,7 @@ test("forecast signals preserve unknown rain and do not turn missing values into
   d.hourly.precipitation_probability[14] = 70;
   assert.equal(
     forecastSignals(d, epoch).find((x) => x.kind === "rain").time,
-    d.hourly.time[14],
+    d.hourly.time[13], // start of the preceding hour
   );
 });
 test("model spread needs multiple available models and preserves a genuine zero temperature", () => {

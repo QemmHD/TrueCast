@@ -1,14 +1,22 @@
-import { $ } from "./api.js";
+import {
+  enterScreen,
+  fitKeyboard,
+  pullRefresh,
+  sheetGesture,
+} from "./gestures.js";
+import { $, reducedMotion } from "./api.js";
 const routes = {
   today: "Today",
   forecast: "Forecast",
   map: "Maps",
-  plan: "Plan",
-  settings: "More",
+  plan: "Planner",
+  settings: "Settings",
 };
 let route,
   positions = {};
 export function sheet(title, content, kicker = "WEATHER DETAILS") {
+  if ($("detail-title").textContent !== title || !$("detail-dialog").open)
+    $("detail-dialog").scrollTop = 0;
   $("detail-title").textContent = title;
   $("detail-kicker").textContent = kicker;
   $("detail-content").replaceChildren(content);
@@ -18,7 +26,13 @@ export function initUI() {
   function navigate(focus = false) {
     const key = location.hash.slice(1),
       aliases = { radar: "map", outside: "plan" };
-    const next = aliases[key] || (routes[key] ? key : "today");
+    const next = Object.hasOwn(aliases, key)
+      ? aliases[key]
+      : Object.hasOwn(routes, key)
+        ? key
+        : "today";
+    const direction =
+      Object.keys(routes).indexOf(next) - Object.keys(routes).indexOf(route);
     if (route) positions[route] = $("main").scrollTop;
     document
       .querySelectorAll(".app-screen")
@@ -33,6 +47,14 @@ export function initUI() {
     document.body.dataset.screen = next;
     $("screen-title").textContent = routes[next];
     document.title = `${routes[next]} · TrueCast`;
+    if (route && next !== route) {
+      enterScreen(
+        document.querySelector(".app-screen[data-screen=" + next + "]"),
+        Math.sign(direction),
+      );
+      for (const dialog of document.querySelectorAll("dialog[open]"))
+        dialog.close();
+    }
     route = next;
     $("main").scrollTop = positions[next] || 0;
     if (focus) $("screen-title").focus({ preventScroll: true });
@@ -42,6 +64,21 @@ export function initUI() {
   }
   addEventListener("hashchange", () => navigate(true));
   navigate();
+  fitKeyboard();
+  pullRefresh();
+  for (const dialog of document.querySelectorAll("dialog"))
+    sheetGesture(dialog);
+  for (const a of document.querySelectorAll("[data-nav],.app-header .brand"))
+    a.addEventListener("click", (e) => {
+      const dest = a.dataset.nav || "today";
+      if (route === dest) {
+        if (location.hash === "#" + dest) e.preventDefault();
+        $("main").scrollTo({
+          top: 0,
+          behavior: reducedMotion() ? "auto" : "smooth",
+        });
+      }
+    });
   for (const [dialog, close] of [
     ["places-dialog", "close-places"],
     ["detail-dialog", "close-detail"],
@@ -61,9 +98,23 @@ export function initUI() {
       }
     });
   }
-  $("open-places").onclick = () => {
+  document.addEventListener("keydown", (e) => {
+    if (
+      e.key !== "/" ||
+      e.altKey ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.target.closest("input,textarea,select,dialog,[contenteditable]") ||
+      document.querySelector("dialog[open]")
+    )
+      return;
+    e.preventDefault();
+    $("open-places").click();
+  });
+  $("pick-place").onclick = $("open-places").onclick = () => {
     $("places-dialog").showModal();
-    $("city").focus();
+    $("city").focus({ preventScroll: true });
+    $("places-dialog").scrollTop = 0;
   };
   addEventListener("truecast:place", (e) => {
     $("header-place").textContent = e.detail.name;
@@ -81,13 +132,16 @@ export function initUI() {
   }
   function apply() {
     document.documentElement.dataset.theme = theme.value;
+    document.documentElement.dataset.light = String(
+      matchMedia("(prefers-color-scheme: light)").matches,
+    );
     const dark =
       theme.value === "dark" ||
       (theme.value === "system" &&
         matchMedia("(prefers-color-scheme: dark)").matches);
     document.querySelector("meta[name=theme-color]").content = dark
-      ? "#080e1a"
-      : "#eef2f8";
+      ? "#090f1b"
+      : "#edf2f8";
   }
   theme.onchange = () => {
     try {
@@ -130,7 +184,7 @@ export function initUI() {
   function setDailyMode(mode) {
     document.body.dataset.dailyMode = mode;
     document
-      .querySelectorAll("[data-daily-mode]")
+      .querySelectorAll("button[data-daily-mode]")
       .forEach((b) =>
         b.setAttribute("aria-pressed", String(b.dataset.dailyMode === mode)),
       );
@@ -140,7 +194,7 @@ export function initUI() {
   }
   setDailyMode(dailyMode);
   document
-    .querySelectorAll("[data-daily-mode]")
+    .querySelectorAll("button[data-daily-mode]")
     .forEach((b) => (b.onclick = () => setDailyMode(b.dataset.dailyMode)));
   function network() {
     $("connection-state").textContent = navigator.onLine ? "Online" : "Offline";
@@ -154,8 +208,14 @@ export function initUI() {
     (b) =>
       (b.onclick = () => {
         const hourly = b.dataset.forecastView === "hourly";
+        const changed = $("hourly-view").hidden === hourly;
         $("hourly-view").hidden = !hourly;
         $("daily-view").hidden = hourly;
+        if (changed)
+          enterScreen(
+            hourly ? $("hourly-view") : $("daily-view"),
+            hourly ? -1 : 1,
+          );
         document
           .querySelectorAll("[data-forecast-view]")
           .forEach((n) => n.setAttribute("aria-pressed", String(n === b)));

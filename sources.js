@@ -1,3 +1,8 @@
+import {
+  station_report,
+  distance_km,
+  local_temperature,
+} from "./pkg/truecast.js";
 import { $, store, node, json } from "./api.js";
 export async function nwsPoint(place, { signal } = {}) {
   if (place.country_code && place.country_code !== "US")
@@ -32,18 +37,17 @@ export async function nwsPoint(place, { signal } = {}) {
 }
 const official = (url) =>
   typeof url === "string" && url.startsWith("https://api.weather.gov/");
-function distance(a, b) {
-  const radians = (x) => (x * Math.PI) / 180,
-    dlat = radians(b[1] - a.latitude),
-    dlon = radians(b[0] - a.longitude);
-  const h =
-    Math.sin(dlat / 2) ** 2 +
-    Math.cos(radians(a.latitude)) *
-      Math.cos(radians(b[1])) *
-      Math.sin(dlon / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-}
-export function sourceTools({ getPlace, present, temp, wind, measurements }) {
+export function sourceTools({
+  getPlace,
+  getModel,
+  getStation,
+  present,
+  temp,
+  wind,
+  rain,
+  pressure,
+  measurements,
+}) {
   let request = 0,
     controller;
   const cancel = () => {
@@ -176,138 +180,101 @@ export function sourceTools({ getPlace, present, temp, wind, measurements }) {
         );
         return;
       }
-      const key = `truecast-observation-${p.latitude}-${p.longitude}`,
-        cached = store.get(key, null);
-      let result = cached && Date.now() - cached.at < 600000 ? cached : null;
-      if (!result) {
-        const stations = await json(point.observationStations, { signal });
-        if (!Array.isArray(stations.features))
-          throw new Error("No station list");
-        const candidates = stations.features
-          .filter((s) => s.geometry?.type === "Point" && official(s.id))
-          .map((s) => ({ ...s, distance: distance(p, s.geometry.coordinates) }))
-          .filter((s) => s.distance <= 50)
-          .sort((a, b) => a.distance - b.distance)
-          .slice(0, 3);
-        const values = await Promise.all(
-          candidates.map(async (station) => {
-            try {
-              return {
-                station,
-                observation: await json(
-                  `${station.id}/observations/latest?require_qc=true`,
-                  { signal },
-                ),
-              };
-            } catch (e) {
-              if (e.name === "AbortError") throw e;
-              return null;
-            }
-          }),
-        );
-        const chosen = values.filter(Boolean).find((v) => {
-          const ob = v.observation.properties,
-            t = Date.parse(ob?.timestamp),
-            temperature = ob?.temperature;
-          return (
-            Number.isFinite(t) &&
-            t <= Date.now() + 60000 &&
-            Date.now() - t <= 5400000 &&
-            Number.isFinite(temperature?.value) &&
-            temperature.qualityControl === "V" &&
-            ["wmoUnit:degC", "wmoUnit:degF"].includes(temperature.unitCode)
-          );
-        });
-        if (chosen) {
-          result = { at: Date.now(), body: chosen };
-          store.set(key, result);
-        }
-      }
+      const key = stationKey(p);
+      const cache = store.get(key, null);
+      const obs =
+        cache?.body && (Date.now() - cache.at < 180000 || !navigator.onLine)
+          ? cache.body
+          : await nearbyReading(p, { signal, point });
       if (!active(token, title)) return;
-      if (
-        !result ||
-        Date.now() - Date.parse(result.body.observation.properties.timestamp) >
-          5400000
-      ) {
+      if (!Number.isFinite(obs?.temperature) || Date.now() - obs.at > 5400000) {
         content.replaceChildren(
           node(
             "p",
-            "No recent, quality-verified temperature was returned from the three nearest stations within 50 km. We have not replaced your model forecast with an old or unverified reading.",
+            "No recent, quality-verified NWS temperature or matching airport report was found within 50 km. Try again later.",
             "muted",
           ),
         );
         return;
       }
-      const { station, observation } = result.body,
-        ob = observation.properties,
-        t = ob.temperature,
-        temperature =
-          t.unitCode === "wmoUnit:degF" ? (t.value - 32) / 1.8 : t.value;
-      let speed = ob.windSpeed?.value;
-      if (Number.isFinite(speed)) {
-        if (ob.windSpeed.unitCode === "wmoUnit:m_s-1") speed *= 3.6;
-        else if (ob.windSpeed.unitCode === "wmoUnit:kt") speed *= 1.852;
-        else if (ob.windSpeed.unitCode !== "wmoUnit:km_h-1") speed = null;
-      }
-      content.replaceChildren();
-      const verified = (x) =>
-        Number.isFinite(x?.value) && x.qualityControl === "V";
-      const dew = ob.dewpoint;
-      const dewC = verified(dew)
-        ? dew.unitCode === "wmoUnit:degC"
-          ? dew.value
-          : dew.unitCode === "wmoUnit:degF"
-            ? (dew.value - 32) / 1.8
-            : null
-        : null;
-      const stationPressure = ob.seaLevelPressure;
-      const pa =
-        verified(stationPressure) && stationPressure.unitCode === "wmoUnit:Pa"
-          ? stationPressure.value
-          : null;
-      content.append(
-        node("p", temp(temperature), "detail-summary"),
+      const metric = measurements() === "metric";
+      const fmt = (at) =>
+        new Date(at).toLocaleString("en-US", {
+          timeZone: point.timeZone || undefined,
+          weekday: "short",
+          hour: "numeric",
+          minute: "2-digit",
+          timeZoneName: "short",
+        });
+      const model = getModel();
+      const station = getStation?.();
+      const local =
+        local_temperature(obs.id, obs.km, obs.at, Date.now()) &&
+        (!station || (station.id === obs.id && station.at === obs.at));
+      const used = station?.fields.join(", ") || "temperature";
+      content.replaceChildren(
         node(
-          "h3",
-          ob.stationName ||
-            station.properties?.name ||
-            station.properties?.stationIdentifier ||
-            "Weather station",
+          "small",
+          (obs.source === "iem"
+            ? "Airport METAR via Iowa State IEM"
+            : "Verified NWS temperature") +
+            (navigator.onLine ? "" : " · Offline copy"),
+          "eyebrow",
         ),
+        node("p", temp(obs.temperature), "detail-summary"),
+        node("h3", [obs.name, obs.id].filter(Boolean).join(" · ")),
         facts([
-          [
-            "Observed",
-            new Date(ob.timestamp).toLocaleString("en", {
-              timeZone: point.timeZone || undefined,
-              timeZoneName: "short",
-            }),
-          ],
+          ["Observed", fmt(obs.at)],
           [
             "Distance",
-            `${(measurements() === "imperial" ? station.distance / 1.609344 : station.distance).toFixed(1)} ${measurements() === "imperial" ? "mi" : "km"}`,
+            (obs.km / (metric ? 1 : 1.609344)).toFixed(1) +
+              (metric ? " km" : " mi"),
           ],
-          ["Wind", wind(speed)],
-          ["Dew point", temp(dewC)],
+          ["Wind", wind(obs.wind)],
+          ["Dew point", temp(obs.dew)],
           [
             "Humidity",
-            verified(ob.relativeHumidity)
-              ? `${Math.round(ob.relativeHumidity.value)}%`
-              : "Unavailable",
+            Number.isFinite(obs.humidity)
+              ? Math.round(obs.humidity) + "%"
+              : "—",
           ],
           [
-            "Sea-level pressure",
-            Number.isFinite(pa)
-              ? measurements() === "imperial"
-                ? `${(pa / 3386.389).toFixed(2)} inHg`
-                : `${Math.round(pa / 100)} hPa`
-              : "Unavailable",
+            "Visibility",
+            Number.isFinite(obs.visibility)
+              ? (obs.visibility / (metric ? 1000 : 1609.344)).toFixed(1) +
+                (metric ? " km" : " mi")
+              : "—",
           ],
-          ["Temperature QC", "Passed source verification"],
-          ["Retrieved", new Date(result.at).toLocaleString()],
+          ["Sea-level pressure", pressure(obs.pressure)],
+          [
+            "Past hour precipitation",
+            Number.isFinite(obs.precipitation)
+              ? rain(obs.precipitation)
+              : "No gauge report",
+          ],
+          ...(model
+            ? [
+                [
+                  "Model estimate · " + fmt(model.time * 1000),
+                  temp(model.temperature_2m),
+                ],
+              ]
+            : []),
         ]),
         node(
           "p",
-          "NWS station observation. Station selection and availability vary, and these measurements can differ from conditions at your exact location. A nearby station is not proof that a forecast model is more or less accurate. The main forecast remains separately labeled as model data.",
+          local
+            ? "TrueCast uses " +
+                obs.id +
+                " for " +
+                used +
+                ". Other current readings and the forecast use model data. Feels like is a calculated estimate."
+            : "This station is shown for comparison. TrueCast uses only identified stations within 15 km that reported in the past 40 minutes for the main temperature.",
+          "fine",
+        ),
+        node(
+          "p",
+          "Terrain and elevation can make weather at the airport different from your location. A missing precipitation report tells us nothing about whether it rained.",
           "fine",
         ),
       );
@@ -316,11 +283,131 @@ export function sourceTools({ getPlace, present, temp, wind, measurements }) {
         content.replaceChildren(
           node(
             "p",
-            "Nearby observations could not be checked. No station measurement has been substituted for model conditions.",
+            "Nearby observations could not be checked. Try again when you have a connection.",
             "muted",
           ),
         );
     }
   }
   return { outlook, observation, cancel };
+}
+
+export const stationKey = (p) =>
+  "truecast-observation-v6-" + p.latitude + "-" + p.longitude;
+
+async function stationList(place, point, signal) {
+  const key = "truecast-stations-" + point.observationStations;
+  const cached = store.get(key, null);
+  let rows =
+    cached?.at <= Date.now() && Date.now() - cached.at < 21600000
+      ? cached.body
+      : null;
+  if (!Array.isArray(rows)) {
+    const stations = await json(point.observationStations, {
+      signal,
+      timeoutMs: 8000,
+    });
+    if (!Array.isArray(stations.features))
+      throw new Error("Missing station list");
+    rows = stations.features.flatMap((s) => {
+      if (
+        s.geometry?.type !== "Point" ||
+        !/^https:\/\/api\.weather\.gov\/stations\/[A-Za-z0-9_-]+$/.test(s.id)
+      )
+        return [];
+      const [lon, lat] = s.geometry.coordinates || [];
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return [];
+      const id = s.properties?.stationIdentifier || "";
+      const state =
+        /\/([A-Z]{2})Z\d+$/.exec(s.properties?.forecast)?.[1] ||
+        point.relativeLocation?.properties?.state;
+      return [
+        {
+          url: s.id,
+          id,
+          name: s.properties?.name || id || "Nearby station",
+          lat,
+          lon,
+          state,
+        },
+      ];
+    });
+    if (rows.length) store.set(key, { at: Date.now(), body: rows });
+  }
+  return rows
+    .filter((s) => official(s?.url))
+    .map((s) => ({
+      ...s,
+      km: distance_km(place.latitude, place.longitude, s.lat, s.lon),
+    }))
+    .filter((s) => s.km <= 50)
+    .sort((a, b) => a.km - b.km)
+    .slice(0, 3);
+}
+
+async function readReport(site, source, signal) {
+  const network = site.state + "_ASOS";
+  const url =
+    source === "nws"
+      ? site.url + "/observations/latest?require_qc=true"
+      : "https://mesonet.agron.iastate.edu/api/1/currents.json?network=" +
+        network +
+        "&station=" +
+        site.id.slice(1);
+  const response = await json(url, {
+    signal,
+    cache: "no-cache",
+    timeoutMs: 7500,
+  });
+  const report =
+    source === "nws"
+      ? response.properties
+      : response.data?.find((o) => o.station === site.id.slice(1));
+  const at = Date.parse(
+    source === "nws" ? report?.timestamp : report?.utc_valid,
+  );
+  if (!Number.isFinite(at)) return null;
+  const metarTime =
+    new Date(at).toISOString().slice(8, 16).replace(/\D/g, "") + "Z";
+  const raw = station_report(
+    JSON.stringify({
+      ...site,
+      at,
+      source,
+      network,
+      report,
+      metarTime,
+      name: report?.stationName || site.name,
+    }),
+    Date.now(),
+  );
+  return raw ? JSON.parse(raw) : null;
+}
+
+export async function nearbyReading(place, { signal, point }) {
+  if (!point.supported || !official(point.observationStations))
+    return { unsupported: true };
+  const sites = await stationList(place, point, signal);
+  if (!sites.length) return { missing: true };
+  const lookups = sites.map((site) => readReport(site, "nws", signal));
+  // IEM receives some ASOS/AWOS reports earlier. Only query by public
+  // station ID, and never substitute a farther airport with a newer report.
+  const closest = sites[0];
+  if (
+    closest.km <= 15 &&
+    /^K[A-Z0-9]{3}$/.test(closest.id) &&
+    /^[A-Z]{2}$/.test(closest.state)
+  )
+    lookups.push(readReport(closest, "iem", signal));
+  const results = await Promise.allSettled(lookups);
+  if (signal?.aborted) throw signal.reason;
+  const usable = results.map((r) => r.value).filter(Boolean);
+  if (!usable.length && results.every((r) => r.status === "rejected"))
+    throw results[0].reason;
+  const rank = (o) => Number(local_temperature(o.id, o.km, o.at, Date.now()));
+  return (
+    usable.sort(
+      (a, b) => rank(b) - rank(a) || a.km - b.km || b.at - a.at,
+    )[0] || { missing: true }
+  );
 }

@@ -23,13 +23,51 @@ export function createRadar({
     retryAt = 0,
     warningFailed = false,
     tropicalFailed = false,
-    futureViewSet = false;
+    futureViewSet = false,
+    followsPlace = true;
   let warningData,
     tropicalData,
     trackingFeatures = [],
     trackingItems = [];
   document.body.dataset.mapLayer = kind;
-  const status = (text) => ($("map-data-status").textContent = text);
+  const mapScreen = $("map").closest(".map-screen");
+  function status(text) {
+    if ($("map-data-status").textContent !== text)
+      $("map-data-status").textContent = text;
+  }
+  function expandControls(expanded) {
+    mapScreen.toggleAttribute("data-minimized", !expanded);
+    mapScreen.querySelectorAll(".collapse-map").forEach((button) => {
+      button.setAttribute("aria-expanded", String(expanded));
+      button.title = (expanded ? "Collapse" : "Expand") + " map controls";
+      button.setAttribute("aria-label", button.title);
+    });
+    for (const id of ["radar-console", "weather-console"]) $(id).scrollTop = 0;
+  }
+  mapScreen.querySelectorAll(".collapse-map").forEach((button) => {
+    button.onclick = () =>
+      expandControls(button.getAttribute("aria-expanded") !== "true");
+  });
+
+  // Keep map pins and attribution clear of the actual panel, even after
+  // rotation, increased type size or expanding a source note.
+  const layout = new ResizeObserver(() => {
+    const height = Math.max(
+      $("radar-console").offsetHeight,
+      $("weather-console").offsetHeight,
+    );
+    mapScreen.style.setProperty("--panel-height", height + "px");
+  });
+  layout.observe($("radar-console"));
+  layout.observe($("weather-console"));
+  function clearPin() {
+    pin = null;
+    $("map-point").hidden = true;
+    const { latitude, longitude } = getPlace();
+    marker?.setLatLng([latitude, longitude]);
+  }
+  $("clear-point").onclick = clearPin;
+
   const fieldLayer = (k) => ["forecast", "satellite", "lightning"].includes(k);
   const weatherMaps = createWeatherMaps({
     getMap: () => map,
@@ -67,6 +105,23 @@ export function createRadar({
   function stop() {
     timeline.stop();
   }
+  // Center the selected location in the exposed map, away from the phone's
+  // landscape console. Never undo an intentional drag or keyboard pan.
+  function focusPlace(zoom) {
+    if (!map || !followsPlace) return;
+    const size = map.getSize();
+    const { latitude, longitude } = getPlace();
+    const point = map.project([latitude, longitude], zoom);
+    if (size.x && size.y) {
+      if (matchMedia("(max-height: 500px)").matches) {
+        point.x += size.x * 0.19;
+        point.y -= size.y * 0.13;
+      } else if (size.x <= 900) {
+        point.y += Math.min(76, Math.max(0, (964 - size.y) * 0.22));
+      }
+    }
+    map.setView(map.unproject(point, zoom), zoom, { animate: false });
+  }
   function init() {
     if (map) return true;
     if (!window.L) {
@@ -81,7 +136,15 @@ export function createRadar({
       minZoom: 2,
       preferCanvas: true,
       worldCopyJump: true,
-    }).setView([getPlace().latitude, getPlace().longitude], 7);
+    });
+    focusPlace(7);
+    map.on("dragstart boxzoomstart", () => {
+      followsPlace = false;
+    });
+    map.on("resize", () => focusPlace(map.getZoom()));
+    $("map").addEventListener("keydown", (event) => {
+      if (event.key.startsWith("Arrow")) followsPlace = false;
+    });
     const pane = map.createPane("basemap");
     pane.style.zIndex = 200;
     pane.classList.add("dark-basemap");
@@ -104,6 +167,8 @@ export function createRadar({
       fillOpacity: 1,
     }).addTo(map);
     map.on("click", (e) => {
+      followsPlace = false;
+      expandControls(false);
       const point = e.latlng.wrap();
       pin = {
         name: "Map pin",
@@ -419,6 +484,8 @@ export function createRadar({
     timeline.deactivate();
     weatherMaps.hide();
     kind = next;
+    expandControls(true);
+    clearPin();
     retryAt = 0;
     const token = ++layerToken;
     stop();
@@ -435,7 +502,6 @@ export function createRadar({
       .forEach((n) =>
         n.setAttribute("aria-pressed", String(n.dataset.layer === kind)),
       );
-    $("map-point").hidden = true;
     $("radar-console").hidden = fieldLayer(kind);
     $("weather-console").hidden = !fieldLayer(kind);
     document.body.dataset.mapLayer = kind;
@@ -453,7 +519,7 @@ export function createRadar({
     if (fieldLayer(kind)) {
       if (kind === "forecast" && !futureViewSet) {
         futureViewSet = true;
-        if (map.getZoom() > 5) map.setZoom(5);
+        if (map.getZoom() > 5) followsPlace ? focusPlace(5) : map.setZoom(5);
       }
       if (document.body.dataset.screen === "map")
         await weatherMaps.activate(kind, { force, product: nextProduct });
@@ -508,14 +574,21 @@ export function createRadar({
   };
   $("coverage").onchange = () => timeline.setCoverage();
   $("map-options").onclick = () => $("map-dialog").showModal();
-  $("map-zoom-in").onclick = () => map?.zoomIn();
-  $("map-zoom-out").onclick = () => map?.zoomOut();
+  $("map-zoom-in").onclick = () =>
+    map &&
+    (followsPlace
+      ? focusPlace(Math.min(map.getMaxZoom(), map.getZoom() + 1))
+      : map.zoomIn());
+  $("map-zoom-out").onclick = () =>
+    map &&
+    (followsPlace
+      ? focusPlace(Math.max(map.getMinZoom(), map.getZoom() - 1))
+      : map.zoomOut());
   $("recenter-map").onclick = () => {
     if (map) {
-      const p = getPlace();
-      map.setView([p.latitude, p.longitude], 7);
-      marker.setLatLng([p.latitude, p.longitude]);
-      $("map-point").hidden = true;
+      clearPin();
+      followsPlace = true;
+      focusPlace(7);
     }
   };
   $("point-forecast").onclick = () => {
@@ -531,6 +604,7 @@ export function createRadar({
     $("map-point").hidden = true;
   };
   $("tracking-fit").onclick = () => {
+    followsPlace = false;
     if (trackingLayer && trackingLayer.getBounds().isValid())
       map.fitBounds(trackingLayer.getBounds(), {
         padding: [35, 35],
@@ -614,10 +688,22 @@ export function createRadar({
       content,
     );
   };
+  let labelKey = "";
   async function refreshActive() {
     if (!document.hidden && document.body.dataset.screen === "map") {
-      if (fieldLayer(kind)) weatherMaps.updateLabels();
-      atlas.updateLabels();
+      // Update age labels once per minute or on a time-zone/layer change.
+      // The one-second warning expiry check below is independent.
+      const key = [
+        kind,
+        Math.floor(Date.now() / 60000),
+        getTimezone(),
+        navigator.onLine,
+      ].join("/");
+      if (key !== labelKey) {
+        labelKey = key;
+        if (fieldLayer(kind)) weatherMaps.updateLabels();
+        atlas.updateLabels();
+      }
       if (!navigator.onLine) status("Offline · displayed map data is saved");
       if (kind === "warnings") {
         trackingFeatures = trackingFeatures.filter(
@@ -702,18 +788,15 @@ export function createRadar({
     enter,
     setPlace() {
       timeline.deactivate();
+      clearPin();
       if (kind === "radar") {
         $("radar-time").textContent = "Checking source times…";
         delete $("radar-time").dataset.validAt;
         delete $("radar-time").dataset.frameType;
       }
       if (map) {
-        const p = getPlace();
-        marker.setLatLng([p.latitude, p.longitude]);
-        map.setView(
-          [p.latitude, p.longitude],
-          fieldLayer(kind) ? Math.min(map.getZoom(), 5) : 7,
-        );
+        followsPlace = true;
+        focusPlace(fieldLayer(kind) ? Math.min(map.getZoom(), 5) : 7);
       }
       if (map) atlas.setPlace();
       if (map && kind === "radar" && document.body.dataset.screen === "map")

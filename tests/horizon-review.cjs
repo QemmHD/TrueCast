@@ -55,7 +55,10 @@ const iso = (t) => new Date(t).toISOString(),
     }
     await p.route("https://api.open-meteo.com/**", (r) => {
       const u = new URL(r.request().url());
-      if (u.searchParams.has("models")) {
+      if (
+        u.searchParams.has("forecast_hours") &&
+        u.searchParams.has("models")
+      ) {
         const h = data().hourly;
         for (const [id, value] of [
           ["ecmwf_ifs025", 0],
@@ -128,8 +131,16 @@ const iso = (t) => new Date(t).toISOString(),
     });
     const home = await p
       .locator("#main")
-      .evaluate((n) => ({ scroll: n.scrollHeight, height: n.clientHeight }));
-    assert.ok(home.scroll <= home.height + 2, JSON.stringify(home));
+      .evaluate((n) => ({
+        end: document.querySelector(".hour-preview").getBoundingClientRect()
+          .bottom,
+        bottom: n.getBoundingClientRect().bottom,
+        overflow: n.scrollWidth - n.clientWidth,
+      }));
+    assert.ok(
+      home.end <= home.bottom && home.overflow <= 1,
+      JSON.stringify(home),
+    );
     await p.locator("[data-nav=forecast]").click();
     await p.locator(".weather-chart").waitFor({ state: "visible" });
     const svg = p.locator(".weather-chart"),
@@ -211,7 +222,16 @@ const iso = (t) => new Date(t).toISOString(),
       .locator("#selected-date")
       .getAttribute("data-valid-at");
     const calls = weatherCalls;
-    await p.waitForTimeout(11200);
+    await p.clock.fastForward(12000);
+    assert.equal(
+      weatherCalls,
+      calls,
+      "Long forecasts should stay steady between scheduled checks",
+    );
+    await p.locator("#refresh-weather").click();
+    await p.waitForFunction(
+      () => !document.querySelector("#refresh-weather").disabled,
+    );
     assert.ok(weatherCalls > calls);
     assert.equal(
       await p.locator("#selected-date").getAttribute("data-valid-at"),

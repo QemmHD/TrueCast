@@ -4,6 +4,9 @@
   <head>
     <script>
       try {
+        document.documentElement.dataset.light = String(
+          matchMedia("(prefers-color-scheme: light)").matches,
+        );
         document.documentElement.dataset.theme =
           localStorage.getItem("truecast-design-release") === "3"
             ? localStorage.getItem("truecast-theme") || "dark"
@@ -13,13 +16,14 @@
       }
     </script>
     <meta charset="utf-8" />
+    <meta name="truecast-build" content="truecast-shell-v4" />
     <meta
       content="width=device-width,initial-scale=1,viewport-fit=cover"
       name="viewport"
     />
-    <meta content="#080e1a" name="theme-color" />
+    <meta content="#090f1b" name="theme-color" />
     <meta
-      content="TrueCast — your personal weather observatory. Live forecasts, radar, and better windows for getting outside."
+      content="Local weather, hourly and daily forecasts, interactive radar and outdoor planning."
       name="description"
     />
     <meta content="yes" name="apple-mobile-web-app-capable" />
@@ -36,316 +40,645 @@
     />
     <link href="./icons/icon-192.png" rel="icon" type="image/png" />
     <script defer="" src="./install.js"></script>
-    <title>TrueCast · Weather, in perspective.</title>
+    <title>TrueCast Weather</title>
+    <link
+      rel="preload"
+      href="./assets/inter.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
     <link href="./vendor/leaflet.css" rel="stylesheet" />
     <link href="./app.css" rel="stylesheet" />
     <script defer="" src="./vendor/leaflet.js"></script>
     <script src="./app.js" type="module"></script>
   </head>
   <body>
-    <aside class="app-rail">
-      <a class="brand" href="#today"
-        ><img
-          alt=""
-          height="34"
-          src="./icons/icon-192.png"
-          width="34"
-        />TrueCast</a
-      ><span class="rail-caption">PERSONAL WEATHER INTELLIGENCE</span>
-      <nav aria-label="App navigation" class="app-nav">
-        <a data-nav="today" href="#today"
-          ><svg aria-hidden="true" viewbox="0 0 24 24">
-            <circle cx="12" cy="12" r="4"></circle>
-            <path
-              d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
-            ></path></svg
-          ><span>Today</span></a
-        ><a data-nav="forecast" href="#forecast"
-          ><svg aria-hidden="true" viewbox="0 0 24 24">
-            <path d="M4 19V5m0 14h16M7 14l4-5 4 3 5-7"></path></svg
-          ><span>Forecast</span></a
-        ><a data-nav="map" href="#map"
-          ><svg aria-hidden="true" viewbox="0 0 24 24">
-            <path
-              d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15"
-            ></path></svg
-          ><span>Maps</span></a
-        ><a data-nav="plan" href="#plan"
-          ><svg aria-hidden="true" viewbox="0 0 24 24">
-            <path
-              d="M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Z"
-            ></path>
-            <path d="m8 15 3 3 5-5"></path></svg
-          ><span>Plan</span></a
-        ><a data-nav="settings" href="#settings"
-          ><svg aria-hidden="true" viewbox="0 0 24 24">
-            <path d="M4 6h16M4 12h16M4 18h16"></path>
-            <circle cx="8" cy="6" r="2"></circle>
-            <circle cx="16" cy="12" r="2"></circle>
-            <circle cx="10" cy="18" r="2"></circle></svg
-          ><span>More</span></a
-        >
-      </nav>
-      <span class="rail-edition">TrueCast · Personal edition</span>
-    </aside>
-    <header class="app-header">
-      <a aria-label="TrueCast home" class="mobile-brand" href="#today"
-        ><img alt="" height="32" src="./icons/icon-192.png" width="32" /></a
-      ><button aria-haspopup="dialog" class="location-trigger" id="open-places">
-        <span class="location-overline">TRUECAST</span
-        ><span
-          ><strong id="header-place">London</strong
-          ><span aria-hidden="true">⌄</span></span
-        ></button
-      ><button
-        aria-label="Refresh weather"
-        class="icon-button"
-        id="refresh-weather"
-        title="Refresh forecast"
-      >
-        <svg aria-hidden="true" viewbox="0 0 24 24">
+    <svg
+      class="symbol-library"
+      aria-hidden="true"
+      width="0"
+      height="0"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        <linearGradient id="cloud-fill" x1=".35" x2=".62" y1="0" y2="1">
+          <stop stop-color="#fff" />
+          <stop offset=".56" stop-color="#e3edfc" />
+          <stop offset="1" stop-color="#a4bcd7" />
+        </linearGradient>
+        <radialGradient id="sun-fill" cx=".36" cy=".26" r=".76">
+          <stop stop-color="#fff09d" />
+          <stop offset=".62" stop-color="#ffcb57" />
+          <stop offset="1" stop-color="#ffa32e" />
+        </radialGradient>
+        <linearGradient id="moon-fill" x1=".28" x2=".7" y1=".09" y2="1">
+          <stop stop-color="#fffdea" />
+          <stop offset="1" stop-color="#c9daff" />
+        </linearGradient>
+        <g id="sun-disc">
           <path
-            d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1"
-          ></path>
-        </svg>
-      </button>
+            d="M24 3v5m0 32v5M3 24h5m32 0h5M9.15 9.15l3.54 3.54m22.63 22.63 3.53 3.53m0-29.7-3.53 3.54M12.69 35.32l-3.54 3.53"
+            fill="none"
+            stroke="#ffbf46"
+            stroke-width="3.35"
+            stroke-linecap="round"
+          />
+          <circle cx="24" cy="24" r="12.5" fill="url(#sun-fill)" />
+        </g>
+        <g id="crescent">
+          <path
+            d="M26 5C16 18 27 35 43 29 40 40 27 46 16 40A19 19 0 0 1 26 5Z"
+            fill="url(#moon-fill)"
+          />
+          <path
+            d="m36 6 1.7 5.2L43 13l-5.3 1.7L36 20l-1.7-5.3L29 13l5.3-1.8Z"
+            fill="#fff5c7"
+          />
+        </g>
+        <path
+          id="cloud-shape"
+          d="M12 38a9.5 9.5 0 0 1-1.8-18.83c2.23-13.4 21.15-14.55 25.36-1.6A10.25 10.25 0 1 1 36.1 38Z"
+          fill="url(#cloud-fill)"
+        />
+        <symbol viewBox="0 0 48 48" id="wx-sun">
+          <use href="#sun-disc" />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-moon">
+          <use href="#crescent" />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-partly">
+          <use href="#sun-disc" transform="translate(-.8 0) scale(.72)" />
+          <use href="#cloud-shape" transform="translate(6 9) scale(.86)" />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-partly-night">
+          <use href="#crescent" transform="scale(.73)" />
+          <use href="#cloud-shape" transform="translate(6 9) scale(.86)" />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-cloud">
+          <path
+            d="M13 27a10 10 0 0 1 3-15 12 12 0 0 1 22 3 8 8 0 0 1 0 16Z"
+            fill="#94abcb"
+          />
+          <use href="#cloud-shape" transform="translate(0 7) scale(.88)" />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-rain">
+          <use href="#cloud-shape" transform="translate(2 -5) scale(.92)" />
+          <path
+            d="m15 34-3 6m13-6-5 10m15-10-3 6"
+            stroke="#65baff"
+            stroke-width="3.7"
+            stroke-linecap="round"
+          />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-storm">
+          <use href="#cloud-shape" transform="translate(2 -5) scale(.92)" />
+          <path d="M24 22 14 35h8l-2 11 15-18h-9l4-6Z" fill="#ffc641" />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-snow">
+          <use href="#cloud-shape" transform="translate(2 -5) scale(.92)" />
+          <path
+            d="M13 33v8m-3.5-6 7 4m-7 0 7-4M24 37v8m-3.5-6 7 4m-7 0 7-4M35 33v8m-3.5-6 7 4m-7 0 7-4"
+            stroke="#a9daff"
+            stroke-width="2.1"
+            stroke-linecap="round"
+          />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-sleet">
+          <use href="#cloud-shape" transform="translate(2 -5) scale(.92)" />
+          <path
+            d="m16 34-3 6m23-6-3 6"
+            stroke="#54b9ff"
+            stroke-width="3.3"
+            stroke-linecap="round"
+          />
+          <circle cx="24" cy="40" r="3" fill="#d7f6ff" />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-fog">
+          <use href="#cloud-shape" transform="translate(2 -5) scale(.92)" />
+          <path
+            d="M4 34h33M13 41h30"
+            stroke="#b7cce4"
+            stroke-width="3.5"
+            stroke-linecap="round"
+          />
+        </symbol>
+        <symbol viewBox="0 0 48 48" id="wx-missing">
+          <path d="M15 24h18" stroke="currentColor" stroke-width="2" />
+        </symbol>
+        <symbol id="i-today" viewBox="0 0 24 24">
+          <path
+            d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M16.5 12a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0"
+          />
+        </symbol>
+        <symbol id="i-forecast" viewBox="0 0 24 24">
+          <path d="M3 17l6-6 4 3 7-9M14 5h6v6M3 21h18" />
+        </symbol>
+        <symbol id="i-map" viewBox="0 0 24 24">
+          <path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15" />
+        </symbol>
+        <symbol id="i-plan" viewBox="0 0 24 24">
+          <path
+            d="M8 3v4m8-4v4M4 10h16M6 5h12q2 0 2 2v12q0 2-2 2H6q-2 0-2-2V7q0-2 2-2Zm3 10 2 2 4-4"
+          />
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 24 24">
+          <path
+            d="m9 4 1-2h4l1 2 2 1 2-.2 2 3.4-1.2 2v3.6l1.2 2-2 3.4-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.4 1.2-2v-3.6l-1.2-2 2-3.4L7 5Zm6.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0"
+          />
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <path d="M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 5.5 5.5" />
+        </symbol>
+        <symbol id="i-pin" viewBox="0 0 24 24">
+          <path
+            d="M19.6 9.7c0 5.3-7.6 12-7.6 12S4.4 15 4.4 9.7a7.6 7.6 0 0 1 15.2 0ZM15 9.5a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
+          />
+        </symbol>
+        <symbol id="i-star" viewBox="0 0 24 24">
+          <path
+            d="m12 2 3.1 6.5 7 1-5.1 5 1.2 7L12 18.2l-6.2 3.3 1.2-7-5.1-5 7-1Z"
+          />
+        </symbol>
+        <symbol id="i-refresh" viewBox="0 0 24 24">
+          <path
+            d="M20.5 5v6h-6M3.5 19v-6h6m10.8-2A8.4 8.4 0 0 0 5 7m-1.3 6A8.4 8.4 0 0 0 19 17"
+          />
+        </symbol>
+        <symbol id="i-left" viewBox="0 0 24 24">
+          <path d="m15 5-7 7 7 7" />
+        </symbol>
+        <symbol id="i-right" viewBox="0 0 24 24">
+          <path d="m9 5 7 7-7 7" />
+        </symbol>
+        <symbol id="i-down" viewBox="0 0 24 24">
+          <path d="m5 9 7 7 7-7" />
+        </symbol>
+        <symbol id="i-up" viewBox="0 0 24 24">
+          <path d="M12 21V4M5 11l7-7 7 7" />
+        </symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24">
+          <path d="M4 12h16m-7-7 7 7-7 7" />
+        </symbol>
+        <symbol id="i-close" viewBox="0 0 24 24">
+          <path d="M6 6l12 12M6 18 18 6" />
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2" />
+        </symbol>
+        <symbol id="i-drop" viewBox="0 0 24 24">
+          <path
+            d="M12 2S4.6 11.3 4.6 15a7.4 7.4 0 1 0 14.8 0C19.4 11.3 12 2 12 2Z"
+          />
+        </symbol>
+        <symbol id="i-rain" viewBox="0 0 24 24">
+          <path
+            d="M7 15a4.5 4.5 0 0 1-.7-9 6.1 6.1 0 0 1 11.3 1 4 4 0 1 1 .4 8M9 13l-2 5m7-4-3 8m6-5-1 3"
+          />
+        </symbol>
+        <symbol id="i-wind" viewBox="0 0 24 24">
+          <path
+            d="M2 8h11a3 3 0 1 0-3-3M2 12h17a3 3 0 1 1-3 3M3 16h7a2.5 2.5 0 1 1-2.5 2.5"
+          />
+        </symbol>
+        <symbol id="i-air" viewBox="0 0 24 24">
+          <path
+            d="M2 7c4-5 7 5 11 0s6 0 9 0M2 12c4-5 7 5 11 0s6 0 9 0M2 17c4-5 7 5 11 0s6 0 9 0"
+          />
+        </symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24">
+          <path
+            d="M2 12c2-4 6-7 10-7s8 3 10 7c-2 4-6 7-10 7S4 16 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0"
+          />
+        </symbol>
+        <symbol id="i-gauge" viewBox="0 0 24 24">
+          <path
+            d="M4 18A10 10 0 1 1 20 18ZM12 15l4-7M6 12h1m10 0h1M8 7l1 1m3-3v1"
+          />
+        </symbol>
+        <symbol id="i-bell" viewBox="0 0 24 24">
+          <path
+            d="M5 10a7 7 0 0 1 14 0c0 5 2 5 2 7H3c0-2 2-2 2-7Zm5 10a2.5 2.5 0 0 0 4 0"
+          />
+        </symbol>
+        <symbol id="i-sunrise" viewBox="0 0 24 24">
+          <path
+            d="M2 17h20M5 17a7 7 0 0 1 14 0M12 2v4M3 8l2 2m16-2-2 2M5 21h14"
+          />
+        </symbol>
+        <symbol id="i-locate" viewBox="0 0 24 24">
+          <path d="M3 11 21 3 13 21l-2-8Z" />
+        </symbol>
+        <symbol id="i-station" viewBox="0 0 24 24">
+          <path
+            d="M13.5 10a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0ZM12 12v10m-4-8a6 6 0 0 1 0-8m8 0a6 6 0 0 1 0 8M5 17A10 10 0 0 1 5 3m14 0a10 10 0 0 1 0 14"
+          />
+        </symbol>
+        <symbol id="i-radar" viewBox="0 0 24 24">
+          <path
+            d="M12 12 19 5M20.7 8A9.6 9.6 0 1 1 16 3.3M17 11a5 5 0 1 1-4-4"
+          />
+          <circle cx="12" cy="12" r="1" />
+        </symbol>
+        <symbol id="i-lightning" viewBox="0 0 24 24">
+          <path d="M13.5 2 4 14h7l-1 8 10-13h-7l.5-7Z" />
+        </symbol>
+        <symbol id="i-warnings" viewBox="0 0 24 24">
+          <path
+            d="M10.5 4a1.72 1.72 0 0 1 3 0L22 19a1.5 1.5 0 0 1-1.5 2h-17A1.5 1.5 0 0 1 2 19ZM12 9v5m0 3v.2"
+          />
+        </symbol>
+        <symbol id="i-satellite" viewBox="0 0 24 24">
+          <path
+            d="m14.5 4.5 5 5-5 5-5-5zm-4 4L5 3 2 6l5.5 5.5m8 2L21 19l-3 3-5.5-5.5M3 14a7 7 0 0 0 7 7m-4-7a4 4 0 0 0 4 4m7-11 4-4"
+          />
+        </symbol>
+        <symbol id="i-tropical" viewBox="0 0 24 24">
+          <path
+            d="M19 2C11 2 5 8 5 13.5A5.5 5.5 0 0 0 10.5 19M5 22c8 0 14-6 14-11.5A5.5 5.5 0 0 0 13.5 5"
+          />
+          <circle cx="12" cy="12" r="2.7" />
+        </symbol>
+        <symbol id="i-fire" viewBox="0 0 24 24">
+          <path
+            d="M10 2c.5 5-6 7-6 13a8 8 0 1 0 16-1c0-2-1-5-3-6 0 2-1 3-2 4C16 8 13 4 10 2Z"
+          />
+        </symbol>
+        <symbol id="i-info" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9.4" />
+          <path d="M12 11v5m0-9v.3" />
+        </symbol>
+      </defs>
+    </svg>
+    <header class="app-header">
+      <div class="top-bar">
+        <a class="brand" href="#today" aria-label="TrueCast home"
+          ><img
+            alt=""
+            src="./icons/mark.svg"
+            height="38"
+            width="38"
+          />TrueCast</a
+        >
+        <nav class="app-nav" aria-label="App navigation">
+          <a data-nav="today" href="#today" aria-label="Today"
+            ><svg class="glyph" aria-hidden="true"><use href="#i-today" /></svg
+            ><span>Today</span></a
+          ><a data-nav="forecast" href="#forecast" aria-label="Forecast"
+            ><svg class="glyph" aria-hidden="true">
+              <use href="#i-forecast" /></svg
+            ><span>Forecast</span></a
+          ><a data-nav="map" href="#map" aria-label="Maps"
+            ><svg class="glyph" aria-hidden="true"><use href="#i-map" /></svg
+            ><span>Maps</span></a
+          ><a data-nav="plan" href="#plan" aria-label="Planner"
+            ><svg class="glyph" aria-hidden="true"><use href="#i-plan" /></svg
+            ><span>Planner</span></a
+          ><a data-nav="settings" href="#settings" aria-label="Settings"
+            ><svg class="glyph" aria-hidden="true">
+              <use href="#i-settings" /></svg
+            ><span>Settings</span></a
+          >
+        </nav>
+        <div class="header-actions">
+          <button
+            aria-haspopup="dialog"
+            class="location-trigger"
+            aria-label="Search places"
+            id="open-places"
+          >
+            <svg class="glyph" aria-hidden="true"><use href="#i-search" /></svg
+            ><span id="search-hint">Search places</span
+            ><span id="header-place">London</span><kbd>/</kbd>
+          </button>
+          <div class="unit-toggle" aria-label="Temperature unit" role="group">
+            <button data-unit="F" aria-pressed="true" aria-label="Fahrenheit">
+              °F</button
+            ><button data-unit="C" aria-pressed="false" aria-label="Celsius">
+              °C
+            </button>
+          </div>
+          <button
+            class="icon-button"
+            id="show-alerts"
+            aria-label="Official warnings"
+            aria-haspopup="dialog"
+          >
+            <svg class="glyph" aria-hidden="true"><use href="#i-bell" /></svg
+            ><span class="count-badge" id="alert-count">…</span>
+          </button>
+          <button
+            class="icon-button"
+            id="refresh-weather"
+            aria-label="Refresh weather"
+            title="Refresh weather"
+          >
+            <svg class="glyph" aria-hidden="true">
+              <use href="#i-refresh" />
+            </svg>
+          </button>
+        </div>
+      </div>
     </header>
+    <div id="pull-indicator" aria-hidden="true">
+      <svg class="glyph"><use href="#i-refresh" /></svg>
+    </div>
     <main id="main">
       <div class="screen-heading">
         <h1 id="screen-title" tabindex="-1">Today</h1>
-        <span class="connection-state" id="connection-state">Online</span>
+        <span id="connection-state" class="sr-only">Online</span>
+        <button id="status" aria-haspopup="dialog">Loading forecast…</button>
       </div>
-      <p aria-live="polite" id="status" role="status">Loading forecast…</p>
-      <div class="offline-banner" hidden="" id="offline-banner" role="status">
-        Offline · Saved weather. Current alerts and radar need a connection.
+      <div class="offline-banner" hidden id="offline-banner" role="status">
+        Offline · Current warnings and radar need a connection.
       </div>
+      <div class="service-banner" hidden id="service-banner" role="status">
+        <span id="service-message"></span><button id="retry">Retry</button>
+      </div>
+      <button class="priority-alert" id="priority-alert" hidden>
+        <span
+          ><small id="priority-alert-label">OFFICIAL WARNING</small
+          ><strong id="priority-alert-title"></strong></span
+        ><svg class="glyph" aria-hidden="true"><use href="#i-right" /></svg>
+      </button>
       <section
         aria-label="Today"
         class="app-screen today-screen"
         data-screen="today"
       >
-        <button class="priority-alert" id="priority-alert" hidden>
-          <span
-            ><small id="priority-alert-label">OFFICIAL WARNING</small
-            ><strong id="priority-alert-title"></strong></span
-          ><span aria-hidden="true">›</span>
-        </button>
-        <div class="current-sky">
-          <div aria-hidden="true" class="sky-noise"></div>
-          <div aria-hidden="true" class="sky-aura"></div>
-          <svg
-            class="sky-contours"
-            aria-hidden="true"
-            viewBox="0 0 600 300"
-            preserveAspectRatio="none"
-          >
-            <path
-              d="M-40 245Q170 75 640 215M-40 270Q170 100 640 240M-40 295Q170 125 640 265M-40 320Q170 150 640 290"
-            />
-            <path d="M-30 220Q180 50 630 190" class="horizon-glint" />
-          </svg>
-          <svg
-            class="sky-landscape"
-            aria-hidden="true"
-            viewBox="0 0 640 300"
-            preserveAspectRatio="none"
-          >
-            <path
-              class="ridge-far"
-              d="M0 225Q90 165 185 198T360 179T640 160V300H0Z"
-            />
-            <path
-              class="ridge-mid"
-              d="M0 253Q110 199 236 231T446 201T640 231V300H0Z"
-            />
-            <path
-              class="ridge-near"
-              d="M0 274Q135 233 278 265T501 245T640 263V300H0Z"
-            />
-          </svg>
+        <div class="current-sky" id="current-sky">
+          <div class="scenery" aria-hidden="true" id="scenery"></div>
+          <canvas id="sky-motion" aria-hidden="true"></canvas>
           <div class="current-top">
-            <span id="date">YOUR LOCAL FORECAST</span
-            ><button aria-label="Save this place" class="save-button" id="save">
-              ＋
+            <button id="pick-place" aria-haspopup="dialog">
+              <svg class="glyph" aria-hidden="true"><use href="#i-pin" /></svg
+              ><span id="place">London</span><span id="region"></span
+              ><svg class="glyph" aria-hidden="true">
+                <use href="#i-down" />
+              </svg>
+            </button>
+            <button
+              id="save"
+              aria-label="Save current place"
+              class="icon-button"
+            >
+              <svg class="glyph" aria-hidden="true"><use href="#i-star" /></svg>
             </button>
           </div>
+          <time id="date">Local weather</time>
           <div class="current-core">
-            <div>
-              <div class="temperature" id="temperature">—°</div>
-              <h2 id="condition">Connecting to your sky</h2>
-              <p class="current-range">
-                <span id="range">—</span><span>Feels <b id="feels">—</b></span>
-              </p>
+            <div id="temperature" class="temperature">—°</div>
+            <div class="conditions-now">
+              <div class="condition-line">
+                <span aria-hidden="true" id="weather-art"></span>
+                <h2 id="condition">Updating forecast</h2>
+              </div>
+              <div class="current-range">
+                <span>Feels like <b id="feels">—</b></span
+                ><span id="range"></span>
+              </div>
             </div>
-            <div aria-hidden="true" class="weather-art" id="weather-art"></div>
           </div>
-          <span class="data-badge" id="freshness">MODEL FORECAST</span
-          ><span class="sr-only" id="place">London</span>
-          <div class="hero-links">
-            <a href="#forecast" id="hero-outlook"
-              ><span>Extended outlook</span
-              ><b
-                ><span id="hero-outlook-days">16 days</span>
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 16 16"
-                  width="12"
-                  height="12"
-                >
-                  <path
-                    d="M4 12 12 4M4 4h8v8"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                  /></svg></b></a
-            ><a href="#map" id="hero-future-map"
-              ><span>Explore the atmosphere</span
-              ><b
-                >Future maps
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 16 16"
-                  width="12"
-                  height="12"
-                >
-                  <path
-                    d="M4 12 12 4M4 4h8v8"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                  /></svg></b
-            ></a>
-          </div>
-        </div>
-        <a class="weather-brief" href="#forecast"
-          ><span aria-hidden="true" class="brief-icon"
-            ><svg
-              aria-hidden="true"
-              fill="none"
-              stroke="currentColor"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="1.5"
-              viewbox="0 0 24 24"
+          <div class="hero-bottom">
+            <button
+              class="weather-brief"
+              data-detail="rain"
+              aria-haspopup="dialog"
             >
-              <path d="M4 16 10 10l4 4 6-9M15 5h5v5"></path></svg></span
-          ><span
-            ><small>THE NEXT CHANGE</small
-            ><strong id="change-brief">Checking the hours ahead…</strong></span
-          ><span aria-hidden="true">›</span></a
-        >
-        <div class="hour-preview surface">
-          <div class="section-line">
-            <span>NEXT 12 HOURS</span
-            ><a href="#forecast"
-              >Explore forecast
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                width="12"
-                height="12"
-              >
-                <path
-                  d="M4 12 12 4M4 4h8v8"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                /></svg
-            ></a>
+              <span id="change-brief">Checking the hours ahead…</span
+              ><svg class="glyph" aria-hidden="true">
+                <use href="#i-right" />
+              </svg>
+            </button>
+            <button id="valid-time" aria-haspopup="dialog">
+              <i></i><span id="freshness">Loading</span
+              ><span id="model-time"></span
+              ><svg class="glyph" aria-hidden="true">
+                <use href="#i-right" />
+              </svg>
+            </button>
           </div>
-          <div class="preview-hours" id="preview-hours"></div>
         </div>
-        <div class="metric-grid">
-          <button data-detail="rain">
-            <span>PRECIPITATION</span><strong id="today-rain">—</strong
-            ><small id="rain-caption">Daily chance</small
-            ><i aria-hidden="true" class="metric-symbol rain-symbol"
-              ><svg
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="1.5"
-                viewbox="0 0 24 24"
+        <button id="station-strip" hidden>
+          <svg class="glyph" aria-hidden="true"><use href="#i-station" /></svg
+          ><span id="nearby-reading"></span
+          ><svg class="glyph" aria-hidden="true"><use href="#i-right" /></svg>
+        </button>
+        <div class="home-grid">
+          <section class="hour-preview surface" aria-label="Next 24 hours">
+            <div class="panel-heading">
+              <a id="open-hourly" href="#forecast"
+                ><h2>
+                  <svg class="glyph" aria-hidden="true">
+                    <use href="#i-clock" /></svg
+                  >Hourly forecast
+                </h2>
+                <svg class="glyph" aria-hidden="true">
+                  <use href="#i-right" /></svg
+              ></a>
+              <div class="preview-buttons">
+                <button id="earlier" aria-label="Earlier hours" disabled>
+                  <svg class="glyph" aria-hidden="true">
+                    <use href="#i-left" />
+                  </svg></button
+                ><button id="later" aria-label="Later hours">
+                  <svg class="glyph" aria-hidden="true">
+                    <use href="#i-right" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div
+              id="preview-hours"
+              class="preview-hours"
+              role="group"
+              aria-label="Hourly weather"
+            ></div>
+            <div class="preview-footer">
+              <div
+                class="preview-metrics"
+                aria-label="Hourly metric"
+                role="group"
               >
-                <path
-                  d="M12 3S5 11 5 15a7 7 0 0 0 14 0c0-4-7-12-7-12Z"
-                ></path></svg
-            ></i></button
-          ><button data-detail="wind">
-            <span>WIND</span><strong id="wind">—</strong
-            ><small id="wind-caption">Near the surface</small
-            ><i aria-hidden="true" class="metric-symbol"
-              ><svg
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="1.5"
-                viewbox="0 0 24 24"
+                <button data-preview-metric="temperature" aria-pressed="true">
+                  Temperature
+                </button>
+                <button data-preview-metric="rain" aria-pressed="false">
+                  Precipitation
+                </button>
+                <button data-preview-metric="wind" aria-pressed="false">
+                  Wind
+                </button>
+              </div>
+              <a href="#forecast" id="see-hours"
+                >Full forecast
+                <svg class="glyph" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </section>
+          <section class="week surface" aria-label="Week ahead">
+            <div class="panel-heading">
+              <h2>
+                <svg class="glyph" aria-hidden="true">
+                  <use href="#i-plan" /></svg
+                ><span id="week-title">7-day forecast</span>
+              </h2>
+              <a id="hero-outlook" href="#forecast"
+                ><span class="sr-only">Extended outlook</span
+                ><b id="hero-outlook-days">16 days</b
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-right" /></svg
+              ></a>
+            </div>
+            <div id="week-rows"></div>
+          </section>
+          <section class="instruments" aria-label="Current conditions">
+            <button class="instrument wind" data-detail="wind">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-wind" /></svg
+                >Wind</span
               >
-                <path
-                  d="M3 8h12a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h6a3 3 0 1 1-3 3"
-                ></path></svg
-            ></i></button
-          ><button data-detail="aqi">
-            <span>AIR QUALITY</span><strong id="aqi">—</strong
-            ><small id="aq-note">Checking air quality</small
-            ><i aria-hidden="true" class="metric-symbol"
-              ><svg
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="1.5"
-                viewbox="0 0 24 24"
+              <strong id="wind">—</strong
+              ><span class="small-compass" aria-hidden="true"
+                ><span>N</span><i id="needle"></i></span
+              ><small id="wind-caption">—</small>
+            </button>
+            <button class="instrument humidity" data-detail="humidity">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-drop" /></svg
+                >Humidity</span
               >
-                <path
-                  d="M3 8c4-5 7 5 11 0s6 0 7 0M3 13c4-5 7 5 11 0s6 0 7 0M3 18c4-5 7 5 11 0s6 0 7 0"
-                ></path></svg
-            ></i></button
-          ><button data-detail="uv">
-            <span>UV INDEX</span><strong id="uv">—</strong
-            ><small id="uv-caption">Today's maximum</small
-            ><i aria-hidden="true" class="metric-symbol"
-              ><svg
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="1.5"
-                viewbox="0 0 24 24"
+              <strong id="humidity">—</strong
+              ><span class="meter" aria-hidden="true"><i></i></span
+              ><small id="humidity-caption">—</small>
+            </button>
+            <button class="instrument uv" data-detail="uv">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-today" /></svg
+                >UV index</span
               >
-                <circle cx="12" cy="12" r="4"></circle>
-                <path
-                  d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"
-                ></path></svg
-            ></i>
+              <strong id="uv">—</strong
+              ><span class="meter" aria-hidden="true"><i></i></span
+              ><small id="uv-caption">—</small>
+            </button>
+            <button class="instrument aqi" data-detail="aqi">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-air" /></svg
+                >Air quality</span
+              >
+              <strong id="aqi">—</strong
+              ><span class="meter" aria-hidden="true"><i></i></span
+              ><small id="aq-note">—</small>
+            </button>
+          </section>
+          <section class="instruments more-readings" aria-label="More readings">
+            <button class="instrument rain" data-detail="rain">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-rain" /></svg
+                >Precipitation</span
+              >
+              <strong id="today-rain">—</strong
+              ><small id="rain-caption">—</small>
+            </button>
+            <button class="instrument pressure" data-detail="pressure">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-gauge" /></svg
+                >Pressure</span
+              >
+              <strong id="pressure">—</strong
+              ><small id="pressure-caption">—</small>
+            </button>
+            <button class="instrument visibility" data-detail="visibility">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-eye" /></svg
+                >Visibility</span
+              >
+              <strong id="visibility">—</strong
+              ><small id="visibility-caption">—</small>
+            </button>
+            <button class="instrument more" id="all-conditions">
+              <span class="instrument-label"
+                ><svg class="glyph" aria-hidden="true">
+                  <use href="#i-settings" /></svg
+                >Details</span
+              ><strong
+                >All conditions
+                <svg class="glyph" aria-hidden="true">
+                  <use href="#i-right" /></svg></strong
+              ><small>Lightning, fire & more</small>
+            </button>
+          </section>
+          <button class="surface solar-panel" data-detail="sun">
+            <span class="solar-title"
+              ><svg class="glyph" aria-hidden="true">
+                <use href="#i-sunrise" /></svg
+              >Sunrise & sunset</span
+            >
+            <svg viewBox="0 0 300 68" aria-hidden="true" class="sun-curve">
+              <defs>
+                <linearGradient id="day-fill" x2="0" y2="1">
+                  <stop stop-color="#ffc166" stop-opacity=".25" />
+                  <stop offset="1" stop-color="#ffc166" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <path fill="url(#day-fill)" d="M18 57Q150 -37 282 57Z" />
+              <path
+                d="M18 57Q150 -37 282 57"
+                class="solar-track"
+                pathLength="100"
+              />
+              <path d="M18 57Q150 -37 282 57" id="sun-past" pathLength="100" />
+              <path d="M1 57h298" class="solar-horizon" />
+              <circle cx="18" cy="57" r="3" />
+              <circle cx="282" cy="57" r="3" />
+              <circle id="sun-dot" r="6" cx="150" cy="10" />
+            </svg>
+            <span class="sun-labels"
+              ><b id="home-rise">—</b><span id="sun-span">Daylight</span
+              ><b id="home-set">—</b></span
+            >
           </button>
         </div>
-        <div class="today-actions">
-          <button id="all-conditions">
-            Conditions & lightning
-            <span aria-hidden="true"
-              ><svg
-                aria-hidden="true"
-                fill="none"
-                height="13"
-                stroke="currentColor"
-                stroke-width="1.3"
-                viewbox="0 0 16 16"
-                width="13"
-              >
-                <path d="M4 12 12 4M4 4h8v8"></path></svg
-            ></span></button
-          ><button id="show-alerts">
-            Warnings <span class="count-badge" id="alert-count">—</span>
+        <section class="home-tools surface" aria-label="Weather tools">
+          <a id="hero-future-map" href="#map"
+            ><svg class="glyph" aria-hidden="true"><use href="#i-map" /></svg
+            ><span>Weather maps</span><b>Future maps</b
+            ><svg class="glyph" aria-hidden="true"><use href="#i-right" /></svg
+          ></a>
+          <a href="#plan"
+            ><svg class="glyph" aria-hidden="true"><use href="#i-plan" /></svg
+            >Outdoor planner<svg class="glyph" aria-hidden="true">
+              <use href="#i-right" /></svg
+          ></a>
+          <button id="history-link" hidden>
+            <svg class="glyph" aria-hidden="true">
+              <use href="#i-forecast" /></svg
+            >Forecast changes<svg class="glyph" aria-hidden="true">
+              <use href="#i-right" />
+            </svg>
           </button>
-        </div>
+          <button id="home-sources">
+            <svg class="glyph" aria-hidden="true"><use href="#i-station" /></svg
+            >Sources & freshness<svg class="glyph" aria-hidden="true">
+              <use href="#i-right" />
+            </svg>
+          </button>
+        </section>
+        <p class="attribution">
+          Forecast by
+          <a href="https://open-meteo.com/" target="_blank" rel="noopener"
+            >Open-Meteo</a
+          >
+          <span id="attribution-model"></span> · Air quality by CAMS
+        </p>
       </section>
       <section
         aria-label="Forecast"
@@ -353,70 +686,96 @@
         data-screen="forecast"
         hidden=""
       >
-        <div aria-label="Forecast view" class="segmented forecast-tabs">
-          <button aria-pressed="true" data-forecast-view="hourly">Hourly</button
-          ><button aria-pressed="false" data-forecast-view="daily">
-            16 days
+        <div class="forecast-top">
+          <div
+            role="group"
+            aria-label="Forecast view"
+            class="segmented forecast-tabs"
+          >
+            <button aria-pressed="true" data-forecast-view="hourly">
+              Hourly</button
+            ><button aria-pressed="false" data-forecast-view="daily">
+              16 days
+            </button>
+          </div>
+          <button id="forecast-changes" aria-haspopup="dialog" hidden>
+            <svg class="glyph" aria-hidden="true"><use href="#i-clock" /></svg
+            >Changes
           </button>
         </div>
         <div id="hourly-view">
-          <div class="forecast-controls">
-            <div aria-label="Forecast metric" class="metric-switch">
-              <button aria-pressed="true" data-metric="temperature">Temp</button
-              ><button aria-pressed="false" data-metric="rain">Rain</button
-              ><button aria-pressed="false" data-metric="wind">Wind</button>
+          <div class="explorer surface">
+            <div class="forecast-controls">
+              <div
+                role="group"
+                aria-label="Forecast metric"
+                class="metric-switch"
+              >
+                <button aria-pressed="true" data-metric="temperature">
+                  Temperature</button
+                ><button aria-pressed="false" data-metric="rain">Precip.</button
+                ><button aria-pressed="false" data-metric="wind">Wind</button>
+              </div>
+              <label class="sr-only" for="horizon">Forecast range</label
+              ><select id="horizon">
+                <option value="24">24 hours</option>
+                <option value="72">72 hours</option>
+                <option value="144">144 hours</option>
+                <option value="384">16 days</option>
+              </select>
             </div>
-            <label class="sr-only" for="horizon">Forecast range</label
-            ><select id="horizon">
-              <option value="24">24 hours</option>
-              <option value="72">72 hours</option>
-              <option value="144">144 hours</option>
-              <option value="384">16 days</option>
-            </select>
-          </div>
-          <div class="forecast-intro">
-            <span class="eyebrow">FORECAST EXPLORER</span>
-            <h2>Every hour, in perspective.</h2>
-            <p id="forecast-story">Your forecast, hour by hour.</p>
-          </div>
-          <div class="selected-forecast">
-            <p id="selected-date">Select an hour</p>
-            <div>
-              <strong id="selected-value">—</strong
-              ><span id="selected-condition">Loading…</span>
+            <div class="forecast-intro">
+              <p id="forecast-story">Your forecast, hour by hour.</p>
             </div>
-            <button id="compare-models">Compare models</button>
+            <div class="selected-forecast">
+              <p id="selected-date">Select an hour</p>
+              <div>
+                <span id="selected-icon" aria-hidden="true"></span
+                ><strong id="selected-value">—</strong
+                ><span id="selected-condition">Loading…</span>
+              </div>
+              <small id="selected-model"></small
+              ><small id="selected-interval"></small
+              ><button id="compare-models">Compare models</button>
+            </div>
+            <div
+              aria-label="Hourly weather chart"
+              class="forecast-chart"
+              id="forecast-chart"
+            ></div>
+            <label class="sr-only" for="forecast-scrub"
+              >Selected forecast hour</label
+            ><input
+              id="forecast-scrub"
+              max="23"
+              min="0"
+              type="range"
+              value="0"
+            />
+            <div class="hours" id="hours"></div>
           </div>
-          <div
-            aria-label="Hourly weather chart"
-            class="forecast-chart"
-            id="forecast-chart"
-          ></div>
-          <label class="sr-only" for="forecast-scrub"
-            >Selected forecast hour</label
-          ><input id="forecast-scrub" max="23" min="0" type="range" value="0" />
-          <div class="hours" id="hours"></div>
           <div aria-live="polite" class="hour-detail" id="hour-detail"></div>
           <section class="forecast-signals">
             <div class="section-line">
-              <span>YOUR NEXT 24 HOURS</span><span>Model-based signals</span>
+              <span>Next 24 hours</span><span></span>
             </div>
             <div id="weather-signals" class="weather-signals"></div>
           </section>
         </div>
         <div hidden="" id="daily-view">
           <div class="outlook-intro">
-            <span class="eyebrow">THE BIGGER PICTURE</span>
-            <h2 id="outlook-title">Your next 16 days.</h2>
+            <h2 id="outlook-title">16-day forecast</h2>
             <p id="outlook-summary" class="muted">
               Daily trends and changing conditions.
             </p>
           </div>
-          <div class="section-line daily-legend">
-            <span>DAY / CONDITIONS</span><span>LOW → HIGH · RAIN</span>
-          </div>
-          <div class="daily-display" aria-label="Daily forecast detail">
-            <span>YOUR OUTLOOK</span
+
+          <div
+            class="daily-display"
+            role="group"
+            aria-label="Daily forecast detail"
+          >
+            <span>Daily view</span
             ><button data-daily-mode="summary" aria-pressed="true">
               Summary</button
             ><button data-daily-mode="details" aria-pressed="false">
@@ -435,20 +794,74 @@
         data-screen="map"
         hidden=""
       >
-        <div aria-label="Interactive weather map" id="map">
+        <div role="region" aria-label="Interactive weather map" id="map">
           <div class="map-intro">Loading your weather map…</div>
         </div>
         <div class="map-top">
-          <div aria-label="Map layer" class="segmented map-layers">
-            <button aria-pressed="true" data-layer="radar">Radar</button
-            ><button aria-pressed="false" data-layer="forecast">Future</button
-            ><button aria-pressed="false" data-layer="lightning">
-              Lightning</button
-            ><button aria-pressed="false" data-layer="satellite">
-              Satellite</button
-            ><button aria-pressed="false" data-layer="warnings">Warnings</button
-            ><button aria-pressed="false" data-layer="tropical">
-              Tropical
+          <div role="group" aria-label="Map layer" class="map-layers">
+            <button
+              type="button"
+              aria-label="Radar"
+              title="Radar"
+              aria-pressed="true"
+              data-layer="radar"
+            >
+              <svg class="glyph" aria-hidden="true"><use href="#i-radar" /></svg
+              ><span>Radar</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Future"
+              title="Future"
+              aria-pressed="false"
+              data-layer="forecast"
+            >
+              <svg class="glyph" aria-hidden="true"><use href="#i-clock" /></svg
+              ><span>Future</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Lightning"
+              title="Lightning"
+              aria-pressed="false"
+              data-layer="lightning"
+            >
+              <svg class="glyph" aria-hidden="true">
+                <use href="#i-lightning" /></svg
+              ><span>Lightning</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Satellite"
+              title="Satellite"
+              aria-pressed="false"
+              data-layer="satellite"
+            >
+              <svg class="glyph" aria-hidden="true">
+                <use href="#i-satellite" /></svg
+              ><span>Satellite</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Warnings"
+              title="Warnings"
+              aria-pressed="false"
+              data-layer="warnings"
+            >
+              <svg class="glyph" aria-hidden="true">
+                <use href="#i-warnings" /></svg
+              ><span>Warnings</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Tropical"
+              title="Tropical"
+              aria-pressed="false"
+              data-layer="tropical"
+            >
+              <svg class="glyph" aria-hidden="true">
+                <use href="#i-tropical" /></svg
+              ><span>Tropical</span>
             </button>
           </div>
           <div class="map-meta">
@@ -460,19 +873,32 @@
           <button
             aria-label="Center map on selected location"
             id="recenter-map"
-            title="Your location"
+            title="Selected location"
           >
-            ◎</button
+            <svg class="glyph" aria-hidden="true">
+              <use href="#i-locate" />
+            </svg></button
           ><button aria-label="Zoom in" id="map-zoom-in">＋</button
           ><button aria-label="Zoom out" id="map-zoom-out">−</button
-          ><button aria-label="Map settings" id="map-options">☷</button>
+          ><button aria-label="Map settings" id="map-options">
+            <svg class="glyph" aria-hidden="true">
+              <use href="#i-settings" />
+            </svg>
+          </button>
         </div>
         <div class="map-point" hidden="" id="map-point">
           <div>
             <small>SELECTED MAP POINT</small
             ><strong id="map-point-name">Map pin</strong>
           </div>
-          <button id="point-forecast">View forecast ›</button>
+          <button id="point-forecast">
+            Forecast
+            <svg class="glyph" aria-hidden="true">
+              <use href="#i-right" />
+            </svg></button
+          ><button id="clear-point" aria-label="Clear selected map point">
+            <svg class="glyph" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
         </div>
         <aside
           id="atlas-focus"
@@ -516,7 +942,17 @@
               ><strong id="weather-time">Choose a time</strong>
             </div>
             <button id="weather-refresh" aria-label="Refresh weather map">
-              ↻
+              <svg class="glyph" aria-hidden="true">
+                <use href="#i-refresh" />
+              </svg>
+            </button>
+            <button
+              class="collapse-map"
+              aria-label="Collapse map controls"
+              aria-expanded="true"
+              title="Collapse map controls"
+            >
+              <svg class="glyph" aria-hidden="true"><use href="#i-down" /></svg>
             </button>
           </div>
 
@@ -536,7 +972,7 @@
               id="weather-map-info"
               aria-label="Weather map legend and coverage"
             >
-              i
+              <svg class="glyph" aria-hidden="true"><use href="#i-info" /></svg>
             </button>
           </div>
           <div class="weather-timeline-labels">
@@ -566,7 +1002,20 @@
             <span
               ><small id="radar-time-kind">OBSERVED RADAR</small
               ><strong id="radar-time">Waiting for radar</strong></span
-            ><button id="radar-latest">Latest ↺</button>
+            ><button id="radar-latest">
+              Latest
+              <svg class="glyph" aria-hidden="true">
+                <use href="#i-refresh" />
+              </svg>
+            </button>
+            <button
+              class="collapse-map"
+              aria-label="Collapse map controls"
+              aria-expanded="true"
+              title="Collapse map controls"
+            >
+              <svg class="glyph" aria-hidden="true"><use href="#i-down" /></svg>
+            </button>
           </div>
           <div id="radar-playback">
             <div class="playback-row radar-scrub-row">
@@ -619,11 +1068,10 @@
         hidden=""
       >
         <div class="plan-heading">
-          <span class="eyebrow">A BETTER WINDOW</span>
-          <h2>A little more<br />time outside.</h2>
+          <h2>Time outside</h2>
           <p>
-            Find the hours that fit your plans. Compare complete daylight
-            windows, then take one with you.
+            Find a stretch of daylight with comfortable temperatures, lighter
+            winds and a low chance of precipitation in the next 72 hours.
           </p>
         </div>
         <button class="sun-strip surface" data-detail="sun">
@@ -661,7 +1109,7 @@
           >
         </div>
         <label for="plan-priority" class="plan-priority"
-          ><span>Choose your window</span
+          ><span>Sort by</span
           ><select id="plan-priority">
             <option value="balanced">Best fit</option>
             <option value="earliest">Soonest</option>
@@ -695,12 +1143,22 @@
           <img alt="" height="48" src="./icons/icon-192.png" width="48" />
           <div>
             <h2>TrueCast</h2>
-            <p id="app-install-status">Your weather, your way.</p>
+            <p id="app-install-status">Weather & radar</p>
           </div>
-          <span class="version-pill">5.0</span>
+          <span class="version-pill">6.0</span>
         </div>
         <div class="surface settings-group">
-          <h3>Appearance & comfort</h3>
+          <h3>Weather & display</h3>
+          <label class="setting-row" for="model">
+            <span>Forecast model</span>
+            <select id="model">
+              <option value="auto">Automatic</option>
+              <option value="ecmwf_ifs">ECMWF IFS</option>
+              <option value="gfs_seamless">NOAA GFS</option>
+              <option value="best_match">Best Match</option>
+            </select>
+          </label>
+          <p id="model-note" class="fine"></p>
           <label class="setting-row" for="theme"
             ><span>Appearance</span
             ><select id="theme">
@@ -718,7 +1176,7 @@
           <label class="setting-row" for="home-focus"
             ><span>Home shortcuts</span
             ><select id="home-focus">
-              <option value="weather">Weather essentials</option>
+              <option value="weather">Weather</option>
               <option value="storm">Stormwatch</option>
             </select></label
           >
@@ -770,43 +1228,63 @@
         <details class="surface info-group">
           <summary>Coverage, sources &amp; privacy</summary>
           <p class="fine">
-            Forecast and air quality are model estimates. Radar shows
-            observations where available; gaps in coverage are not clear skies.
-            Official warning maps cover the US. Tropical tracking covers NHC
-            Atlantic and eastern/central Pacific products. Lightning density is
-            a regional observed grid, not individual strike tracking. Future
-            maps are model forecasts; minute-specific rain arrival is not
-            included. Radar defaults to both history and forecast: a six-hour
-            window each in US coverage. Elsewhere, history is limited by the
-            available feed. Future reflectivity is model-simulated; smooth
-            blending does not add source frames.
+            A nearby airport can supply current conditions. Tap the source on
+            Today to see the station, observation time and readings used. Other
+            conditions, air quality and future weather are estimates. Local
+            terrain can make the weather different a few miles away.
           </p>
           <p class="fine">
-            Weather requests send the selected coordinates to the providers.
-            Favorites and preferences stay on this browser. The app shell and a
-            dated forecast can work offline, but current maps and warnings need
-            internet. No background notification service is provided.
+            Automatic uses National Weather Service precipitation chances for
+            matching US hours. Where available, NOAA RRFS estimates amounts in
+            15-minute intervals. A shower can still arrive earlier or later.
+            Check observed radar before heading out.
+          </p>
+          <p class="fine">
+            US radar pairs up to six hours of history with six hours of
+            simulated future reflectivity. History elsewhere depends on
+            coverage. A gap cannot tell you if skies are clear. Lightning
+            density covers an area. It cannot locate individual strikes.
+            Official warning maps cover the US. Tropical tracks cover NHC
+            Atlantic and eastern and central Pacific products.
+          </p>
+          <p class="fine">
+            Providers receive your search terms or selected coordinates.
+            Favorites, preferences and forecast comparisons stay on this device.
+            A saved forecast can open offline. Current maps and warnings need
+            internet. TrueCast checks for updates while open and when you
+            return. Keep emergency alerts enabled on your phone.
           </p>
           <footer>
-            <a class="brand" href="./">◒ TrueCast</a>
-            <p>Weather data with perspective.</p>
+            <a class="brand" href="./">TrueCast</a>
+            <p>Weather sources and attribution</p>
             <p>
-              Forecast:
+              Forecast by
               <a href="https://open-meteo.com/" rel="noopener" target="_blank"
                 >Open-Meteo</a
               >
-              · Air quality:
+              · Local observations from
+              <a href="https://www.weather.gov/" rel="noopener" target="_blank"
+                >NWS</a
+              >
+              and
+              <a
+                href="https://mesonet.agron.iastate.edu/"
+                rel="noopener"
+                target="_blank"
+                >Iowa State IEM</a
+              >
+              · Air quality from
               <a
                 href="https://atmosphere.copernicus.eu/"
                 rel="noopener"
                 target="_blank"
                 >CAMS</a
               >
-              via Open-Meteo · Radar:
+              via Open-Meteo · Radar from
               <a href="https://rainviewer.com/" rel="noopener" target="_blank"
                 >RainViewer</a
               >
-              · US radar / future reflectivity:
+              · US radar and future reflectivity from
               <a
                 href="https://nowcoast.noaa.gov/"
                 rel="noopener"
@@ -820,14 +1298,14 @@
                 target="_blank"
                 >HRRR via Iowa Environmental Mesonet</a
               >
-              · Future maps:
+              · Future maps from
               <a
                 href="https://www.dwd.de/EN/ourservices/geoservices/geodienste.html"
                 rel="noopener"
                 target="_blank"
                 >DWD</a
               >
-              · Lightning density / satellite:
+              · Lightning density and satellite from
               <a
                 href="https://nowcoast.noaa.gov/"
                 rel="noopener"
@@ -867,13 +1345,14 @@
       </section>
     </main>
     <dialog aria-labelledby="places-title" id="places-dialog">
+      <div aria-hidden="true" class="sheet-handle"></div>
       <div class="dialog-heading">
         <div>
-          <p class="eyebrow">YOUR WORLD</p>
-          <h2 id="places-title">Places</h2>
+          <p class="eyebrow">Locations</p>
+          <h2 id="places-title">Your places</h2>
         </div>
         <button aria-label="Close places" class="icon-button" id="close-places">
-          ✕
+          <svg class="glyph" aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
       <form id="search">
@@ -881,26 +1360,32 @@
         ><input
           autocomplete="off"
           id="city"
+          type="search"
+          enterkeyhint="search"
           minlength="2"
-          placeholder="Find a city…"
+          placeholder="City or postal code"
           required=""
-        /><button type="submit">Search ›</button
+        /><button type="submit" aria-label="Search">
+          <svg class="glyph" aria-hidden="true">
+            <use href="#i-search" />
+          </svg></button
         ><button aria-label="Use my location" id="locate" type="button">
-          ◎
+          <svg class="glyph" aria-hidden="true"><use href="#i-locate" /></svg
+          >Use my location
         </button>
-        <div id="results"></div>
+        <div id="results" aria-live="polite"></div>
       </form>
-      <p class="eyebrow saved-label">SAVED LOCATIONS</p>
-      <div aria-label="Saved places" id="favorites"></div>
+      <p class="eyebrow saved-label">Saved places</p>
+      <div role="group" aria-label="Saved places" id="favorites"></div>
       <p class="muted" id="favorites-empty">
-        Save a place from Today to keep it here.
+        Tap the star beside a place on Today to save it.
       </p>
       <p class="fine">
-        Location access is optional. Search for a city or tap ◎ to use your
-        current position.
+        Location access is optional. Saved places stay on this device.
       </p>
     </dialog>
     <dialog aria-labelledby="install-title" id="install-dialog">
+      <div aria-hidden="true" class="sheet-handle"></div>
       <div class="dialog-heading">
         <h2 id="install-title">Install TrueCast</h2>
         <button
@@ -908,7 +1393,7 @@
           class="icon-button"
           id="close-install"
         >
-          ✕
+          <svg class="glyph" aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
       <div id="install-instructions">
@@ -952,7 +1437,7 @@
           class="icon-button"
           id="close-detail"
         >
-          ✕
+          <svg class="glyph" aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
       <div id="detail-content"></div>
@@ -966,7 +1451,7 @@
           class="icon-button"
           id="close-map-dialog"
         >
-          ✕
+          <svg class="glyph" aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
       <div class="layer-search">
@@ -981,6 +1466,7 @@
       <div
         id="layer-catalog"
         class="layer-catalog"
+        role="group"
         aria-label="Available map layers"
       ></div>
       <label class="setting-row" for="map-style"

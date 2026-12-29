@@ -164,7 +164,11 @@ const { epoch, forecast } = require("./fixtures.cjs");
                 unitCode: "wmoUnit:degC",
                 qualityControl: valid ? "V" : "Z",
               },
-              windSpeed: { value: 5, unitCode: "wmoUnit:m_s-1" },
+              windSpeed: {
+                value: 5,
+                unitCode: "wmoUnit:m_s-1",
+                qualityControl: "V",
+              },
             },
           },
         });
@@ -280,6 +284,9 @@ const { epoch, forecast } = require("./fixtures.cjs");
     );
     mode = "normal";
     await page.clock.fastForward(31000);
+    await page.waitForFunction(
+      () => !document.querySelector("#refresh-weather").disabled,
+    );
     // Hide/resume after a source becomes due. No requests begin while hidden.
     await page.evaluate(() =>
       Object.defineProperty(document, "hidden", {
@@ -288,7 +295,7 @@ const { epoch, forecast } = require("./fixtures.cjs");
       }),
     );
     const counts = [weatherCalls, airCalls, alertCalls];
-    await page.clock.fastForward(600000);
+    await page.clock.fastForward(1801000);
     assert.deepEqual([weatherCalls, airCalls, alertCalls], counts);
     mode = "pending";
     await page.evaluate(() => {
@@ -309,7 +316,7 @@ const { epoch, forecast } = require("./fixtures.cjs");
     await page.locator("#source-freshness").click();
     assert.match(
       await page.locator("#detail-content").innerText(),
-      /iPhone pauses web apps/,
+      /iOS can pause/,
     );
     const pendingResume = pending.splice(0);
     assert.equal(pendingResume.length, 1);

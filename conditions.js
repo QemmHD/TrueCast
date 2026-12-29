@@ -139,9 +139,24 @@ export function createConditions({
     detail.append(
       node(
         "strong",
-        `${compassText(c.wind_direction_10m)} ${wind(c.wind_speed_10m)}`,
+        c.wind_speed_10m === 0
+          ? "Calm"
+          : `${compassText(c.wind_direction_10m)} ${wind(c.wind_speed_10m)}`,
       ),
-      node("p", `Gusts ${wind(c.wind_gusts_10m)}`, "muted"),
+      node(
+        "p",
+        c.wind_gusts_10m == null
+          ? "No gust report"
+          : "Gusts " + wind(c.wind_gusts_10m),
+        "muted",
+      ),
+      node(
+        "small",
+        d.station?.fields.includes("wind")
+          ? "Observed at " + d.station.id + " · " + time(d.station.at / 1000)
+          : "Current model estimate",
+        "fine",
+      ),
       node(
         "small",
         `Daily maximum ${wind(d.daily.wind_speed_10m_max[todayIndex()])}`,
@@ -249,7 +264,7 @@ export function createConditions({
       windBlock(),
       node(
         "p",
-        "Near-surface model wind. The compass shows where wind comes from; it does not indicate storm motion.",
+        "The compass shows where wind comes from. Storms can move in a different direction.",
         "fine",
       ),
     );
@@ -275,6 +290,19 @@ export function createConditions({
       node("h3", p.name),
       node("p", `Model conditions valid ${time(c.time)} · Open-Meteo`, "fine"),
     );
+    if (d.station)
+      intro.append(
+        node(
+          "p",
+          d.station.id +
+            " at " +
+            time(d.station.at / 1000) +
+            " supplies " +
+            d.station.fields.join(", ") +
+            ".",
+          "fine",
+        ),
+      );
     content.append(intro);
     const lightning = section("Lightning", mapButton("lightning")),
       lh = node("div", null, "hazard-row"),
@@ -322,12 +350,14 @@ export function createConditions({
       facts([
         ["Today’s forecast total", rain(d.daily.precipitation_sum[k])],
         [
-          "Maximum rain chance",
+          d.nws_days?.[k]
+            ? "Peak remaining chance · NWS"
+            : "Peak hourly chance",
           Number.isFinite(d.daily.precipitation_probability_max[k])
             ? `${Math.round(d.daily.precipitation_probability_max[k])}%`
             : "Unavailable",
         ],
-        ["Current hourly accumulation", rain(d.hourly.precipitation[start()])],
+        ["This hour’s forecast", rain(d.hourly.precipitation[start() + 1])],
       ]),
       node(
         "p",
@@ -389,7 +419,7 @@ export function createConditions({
         [
           "Humidity",
           Number.isFinite(c.relative_humidity_2m)
-            ? `${c.relative_humidity_2m}%`
+            ? `${Math.round(c.relative_humidity_2m)}%`
             : "Unavailable",
         ],
         [
@@ -399,7 +429,10 @@ export function createConditions({
             : "Unavailable",
         ],
         ["Pressure (sea level)", pressure(c.pressure_msl)],
-        ["Source", "Model estimate · station readings are separate"],
+        [
+          "Source",
+          d.station ? d.station.id + " and model estimates" : "Model estimate",
+        ],
       ]),
     );
     content.append(obs);

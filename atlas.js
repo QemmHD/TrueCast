@@ -172,19 +172,27 @@ export function createAtlas({
         group = category;
       }
       const b = node("button", null, "catalog-layer"),
-        icon = node(
-          "span",
-          key === "lightning"
-            ? "ϟ"
-            : key === "fire"
-              ? "◈"
-              : key === "storm"
-                ? "◉"
-                : "◌",
-          "catalog-symbol",
-        ),
+        icon = node("span", null, "catalog-symbol"),
         label = node("span"),
         check = node("span", "", "catalog-check");
+      const iconName =
+        {
+          "radar-past": "radar",
+          "radar-future": "clock",
+          storm: "lightning",
+          "forecast:precip": "rain",
+          "forecast:temperature": "today",
+          "forecast:wind": "wind",
+          "forecast:pressure": "gauge",
+          conditions: "sunrise",
+        }[key] || key;
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      const use = document.createElementNS(svg.namespaceURI, "use");
+      use.setAttribute("href", "#i-" + iconName);
+      svg.append(use);
+      svg.setAttribute("class", "glyph");
+      svg.setAttribute("aria-hidden", "true");
+      icon.append(svg);
       label.append(node("strong", title), node("small", desc));
       b.append(icon, label, check);
       b.dataset.catalogLayer = key;

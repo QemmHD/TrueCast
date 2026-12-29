@@ -112,8 +112,17 @@ const iso = (t) => new Date(t).toISOString();
       (n) => window.originalHour === document.querySelector(".hour"),
       null,
     );
-    await p.waitForTimeout(11200);
-    assert.ok(weatherCalls > calls, "10-second checks did not run");
+    await p.clock.fastForward(12000);
+    assert.equal(
+      weatherCalls,
+      calls,
+      "Long forecasts should stay steady between scheduled checks",
+    );
+    await p.locator("#refresh-weather").click();
+    await p.waitForFunction(
+      () => !document.querySelector("#refresh-weather").disabled,
+    );
+    assert.ok(weatherCalls > calls, "manual forecast check did not run");
     assert.equal(
       await p.evaluate(
         () => window.originalHour === document.querySelector(".hour"),
@@ -123,7 +132,7 @@ const iso = (t) => new Date(t).toISOString();
     );
     assert.equal(await p.locator("#forecast-scrub").inputValue(), "107");
     console.log(
-      "PASS proportional forecast strip, reverse strip scrolling, 10-second polling and unchanged DOM/selection",
+      "PASS proportional forecast strip, reverse strip scrolling, scheduled checks and stable DOM/selection",
     );
     await p.locator("[data-nav=map]").click();
     await p.waitForFunction(
@@ -276,7 +285,7 @@ const iso = (t) => new Date(t).toISOString();
       "PASS location switch discards US frames and labels limited global history and unavailable future source",
     );
     await p.screenshot({
-      path: "/workspace/TrueCast-review/4.1-timeline-reviewed.png",
+      path: "test-results/4.1-timeline-reviewed.png",
     });
     assert.deepEqual(errors, []);
     console.log(

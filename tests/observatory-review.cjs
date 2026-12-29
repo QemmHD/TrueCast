@@ -211,7 +211,7 @@ const fire = (name, lat, lon, time) => ({
     assert.equal(await p.locator(".wind-compass").count(), 1);
     assert.match(await p.locator(".condition-wind").innerText(), /W 7 mph/);
     await p.screenshot({
-      path: "/workspace/TrueCast-review/4.2-conditions.png",
+      path: "test-results/4.2-conditions.png",
     });
     const lightning = p
       .locator(".condition-section")
@@ -232,7 +232,7 @@ const fire = (name, lat, lon, time) => ({
     assert.equal(await p.locator("#weather-frame").getAttribute("max"), "2");
     assert.equal(await p.locator(".saved-map-pin").count(), 2);
     await p.screenshot({
-      path: "/workspace/TrueCast-review/4.2-lightning.png",
+      path: "test-results/4.2-lightning.png",
     });
     await p.locator("#weather-play").click();
     await p.waitForFunction(() =>
@@ -286,7 +286,7 @@ const fire = (name, lat, lon, time) => ({
       false,
     );
     await p.screenshot({
-      path: "/workspace/TrueCast-review/4.2-layer-picker.png",
+      path: "test-results/4.2-layer-picker.png",
     });
     await p.locator("[data-catalog-layer=fire]").click();
     await p.waitForFunction(() =>
@@ -371,7 +371,7 @@ const fire = (name, lat, lon, time) => ({
       "landscape lightning card overlaps playback",
     );
     await p.screenshot({
-      path: "/workspace/TrueCast-review/4.2-lightning-landscape.png",
+      path: "test-results/4.2-lightning-landscape.png",
     });
     assert.deepEqual(errors, []);
     console.log(

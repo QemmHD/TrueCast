@@ -862,7 +862,6 @@ export function createWeatherMaps({
           (!spec().observed && displayed?.time <= Date.now()))
       )
         return activate(mode);
-      else if (displayed) presentation();
     },
   };
 }

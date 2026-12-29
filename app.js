@@ -1,15 +1,45 @@
 import { drawForecastChart } from "./forecast-chart.js";
+import init, {
+  TrueCast,
+  Units,
+  condition,
+  normalize_forecast,
+  choose_model,
+  model_name,
+  forecast_url,
+  model_range,
+  uv_label,
+  compass,
+} from "./pkg/truecast.js";
 import {
-  forecastSignals,
-  rankWindows,
-  ACTIVITY_LIMITS,
-  windowCalendar,
-  modelTemperatureSpread,
-} from "./weather-intelligence.js";
+  current_url,
+  normalize_current,
+  local_temperature,
+  local_current,
+  with_nws,
+  valid_saved_forecast,
+  valid_saved_current,
+} from "./pkg/truecast.js";
+import {
+  nationalHours,
+  nearTerm,
+  contiguousUS,
+  rainDetails,
+  dailyChance,
+  radarReturn,
+  radarLabel,
+  quarters,
+  shortOutlook,
+} from "./precipitation.js";
+import { stamp, localDayIndex } from "./clock.js";
+import { linkedPlace, placeSearch, validPlace } from "./places.js";
+import { createHistory, radarEstimate } from "./history.js";
+import { createSky } from "./sky.js";
+import { windowCalendar } from "./weather-intelligence.js";
 import { createConditions } from "./conditions.js";
 import { createForecastStrip } from "./forecast-strip.js";
 import { createEnvironment } from "./environment.js";
-import { $, store, node, json, condition, weatherIcon } from "./api.js";
+import { $, store, node, json, reducedMotion } from "./api.js";
 import { initUI, sheet } from "./ui.js";
 import { createRadar } from "./radar.js";
 import { RefreshResource, freshnessText } from "./refresh.js";
@@ -18,8 +48,36 @@ import {
   selectionAfterRefresh,
   validForecast,
 } from "./forecast-time.js";
-import { nwsPoint, sourceTools } from "./sources.js";
+import { nwsPoint, sourceTools, nearbyReading, stationKey } from "./sources.js";
 initUI();
+try {
+  await init();
+} catch (error) {
+  $("service-banner").hidden = false;
+  $("service-message").textContent =
+    "TrueCast could not start. Reconnect and reload to download the weather engine.";
+  $("retry").onclick = () => location.reload();
+  $("condition").textContent = "Unable to start";
+  $("change-brief").textContent = "Reload when online.";
+  throw error;
+}
+const sky = createSky();
+let engine,
+  previewMetric = "temperature",
+  modelPreference = store.get("truecast-model", "auto");
+if (
+  !["auto", "ecmwf_ifs", "gfs_seamless", "best_match"].includes(modelPreference)
+)
+  modelPreference = "auto";
+function chosenModel() {
+  return choose_model(
+    modelPreference,
+    place.country_code || "",
+    place.latitude,
+    place.longitude,
+  );
+}
+
 let unit = store.get("truecast-unit", "F"),
   measurements = store.get("truecast-measurements", "imperial");
 if (!store.get("truecast-fahrenheit-v3", false)) {
@@ -27,15 +85,18 @@ if (!store.get("truecast-fahrenheit-v3", false)) {
   store.set("truecast-unit", "F");
   store.set("truecast-fahrenheit-v3", true);
 }
-let place = store.get("truecast-last", {
+const defaultPlace = {
   name: "London",
   country: "United Kingdom",
   country_code: "GB",
   latitude: 51.5072,
   longitude: -0.1276,
-});
+};
+let place = store.get("truecast-last", defaultPlace);
+if (!validPlace(place)) place = defaultPlace;
+
 let saved = store.get("truecast-places", []);
-if (!Array.isArray(saved)) saved = [];
+saved = Array.isArray(saved) ? saved.filter(validPlace) : [];
 let data,
   air,
   airStatus = "loading",
@@ -51,68 +112,37 @@ let data,
   detailType = "",
   alertViewSignature = "",
   forecastPlot;
-const temp = (n) =>
-  Number.isFinite(n) ? `${Math.round(unit === "F" ? n * 1.8 + 32 : n)}°` : "—";
-const wind = (n) =>
-  Number.isFinite(n)
-    ? `${Math.round(measurements === "imperial" ? n / 1.609344 : n)} ${measurements === "imperial" ? "mph" : "km/h"}`
-    : "—";
-const rain = (n) =>
-  Number.isFinite(n)
-    ? `${(measurements === "imperial" ? n / 25.4 : n).toFixed(measurements === "imperial" ? 2 : 1)} ${measurements === "imperial" ? "in" : "mm"}`
-    : "—";
+const units = new Units(unit === "F", measurements === "imperial");
+const temp = (v) => units.temp(v);
+const wind = (v) => units.wind(v);
+const rain = (v) => units.rain(v);
 const number = (n, s = "") =>
   Number.isFinite(n) ? `${Math.round(n)}${s}` : "—";
 const time = (t) =>
-  Number.isFinite(t)
-    ? new Intl.DateTimeFormat("en", {
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: data?.timezone || "UTC",
-      }).format(new Date(t * 1000))
-    : "—";
-const day = (t) =>
-  new Intl.DateTimeFormat("en", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    timeZone: data?.timezone || "UTC",
-  }).format(new Date(t * 1000));
-const pressure = (n) =>
-  Number.isFinite(n)
-    ? measurements === "imperial"
-      ? `${(n / 33.86389).toFixed(2)} inHg`
-      : `${Math.round(n)} hPa`
-    : "—";
-const compass = (n) =>
-  Number.isFinite(n)
-    ? ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(n / 45) % 8]
-    : "";
+  stamp(t, data?.timezone || place?.timezone || "UTC", "minute");
+const day = (t) => stamp(t, data?.timezone || place?.timezone || "UTC", "date");
+const pressure = (n) => units.pressure(n);
 function start() {
   if (!data) return 0;
   return activeHourIndex(data.hourly.time);
 }
 function todayIndex() {
-  const key = (t) =>
-    new Intl.DateTimeFormat("en-CA", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      timeZone: data.timezone,
-    }).format(new Date(t));
-  const i = data.daily.time.findIndex((t) => key(t * 1000) === key(Date.now()));
-  return Math.max(0, i);
+  return data ? localDayIndex(data) : 0;
 }
 function metricValue(i) {
   const h = data.hourly;
   return metric === "rain"
-    ? h.precipitation[i]
+    ? h.precipitation_probability[i + 1]
     : metric === "wind"
       ? h.wind_speed_10m[i]
       : h.temperature_2m[i];
 }
 function formatMetric(n) {
-  return metric === "rain" ? rain(n) : metric === "wind" ? wind(n) : temp(n);
+  return metric === "rain"
+    ? number(n, "%")
+    : metric === "wind"
+      ? wind(n)
+      : temp(n);
 }
 function savedPlaces() {
   $("favorites").replaceChildren();
@@ -146,153 +176,282 @@ function savedPlaces() {
   const isSaved = saved.some(
     (p) => p.latitude === place.latitude && p.longitude === place.longitude,
   );
-  $("save").textContent = isSaved ? "★" : "☆";
+
   $("save").setAttribute(
     "aria-label",
     isSaved ? "Remove current place from favorites" : "Save current place",
   );
   $("save").setAttribute("aria-pressed", String(isSaved));
 }
-function render() {
-  if (!data) return;
-  const c = data.current,
-    d = data.daily,
-    h = data.hourly,
-    k = todayIndex(),
-    begin = start();
-  document.body.dataset.night = String(c.is_day === 0);
-  document.body.dataset.weather =
-    c.weather_code >= 51 ? "wet" : c.weather_code >= 3 ? "cloudy" : "clear";
+function syncUnits() {
+  units.fahrenheit = unit === "F";
+  units.imperial = measurements === "imperial";
   $("units").textContent = unit === "F" ? "°F / °C" : "°C / °F";
   $("measurements").value = measurements;
-  $("place").textContent = place.name;
-  $("date").textContent =
-    `${day(Date.now() / 1000)} · ${time(Date.now() / 1000)}`;
-  $("temperature").textContent = temp(c.temperature_2m);
-  $("condition").textContent = condition(c.weather_code);
-  $("feels").textContent = temp(c.apparent_temperature);
-  $("range").textContent =
-    `H:${temp(d.temperature_2m_max[k])}  L:${temp(d.temperature_2m_min[k])}`;
-  document.querySelector('[data-forecast-view="daily"]').textContent =
-    `${d.time.length} days`;
-  $("hero-outlook-days").textContent = `${d.time.length} days`;
-  $("outlook-title").textContent = `Your next ${d.time.length} days.`;
-  $("outlook-summary").textContent =
-    `${day(d.time[0])} – ${day(d.time.at(-1))} · ${data.timezone.replaceAll("_", " ")}`;
-  $("weather-art").replaceChildren(weatherIcon(c.weather_code, c.is_day === 1));
-  $("today-rain").textContent = number(d.precipitation_probability_max[k], "%");
+  for (const b of document.querySelectorAll("[data-unit]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.unit === unit));
+  }
+  $("model").value = modelPreference;
+  const id = chosenModel();
+  $("model-note").textContent =
+    (modelPreference === "auto"
+      ? "Automatic uses NOAA for U.S. cities and ECMWF elsewhere. Pins without a country use a regional estimate. "
+      : "") +
+    "Current choice for " +
+    place.name +
+    " is " +
+    model_name(id) +
+    "." +
+    (id === "ecmwf_ifs"
+      ? " NOAA GFS supplies UV and extends the forecast beyond ECMWF coverage."
+      : "");
+}
+function updateSun() {
+  if (!data) return;
+  const k = todayIndex(),
+    d = data.daily,
+    now = Date.now() / 1000;
+  const rise = d.sunrise[k],
+    set = d.sunset[k];
+  const available = Number.isFinite(rise) && Number.isFinite(set) && rise < set;
+  const progress = available
+    ? Math.max(0, Math.min(1, (now - rise) / (set - rise)))
+    : 0;
+  const next = d.sunrise
+    .flatMap((r, i) => [
+      [r, "Sunrise"],
+      [d.sunset[i], "Sunset"],
+    ])
+    .filter(([t]) => Number.isFinite(t) && t > now)
+    .sort((a, b) => a[0] - b[0])[0];
+  const mins = (t) => {
+    const n = Math.max(0, Math.round(t / 60));
+    return Math.floor(n / 60) + "h " + (n % 60) + "m";
+  };
+  $("today-sunset").textContent = time(next?.[0]);
+  document.querySelector(".sun-strip small").textContent =
+    next?.[1] || "Sun times unavailable";
+  $("home-rise").textContent = time(rise);
+  $("home-set").textContent = time(set);
+  $("sun-span").textContent = available
+    ? mins(set - rise) + " daylight"
+    : "No sun times";
+  $("sun-dot").style.display =
+    !available || now < rise || now > set ? "none" : "";
+  $("sun-dot").setAttribute("cx", String(18 + 264 * progress));
+  $("sun-dot").setAttribute("cy", String(57 - 188 * progress * (1 - progress)));
+  $("sun-past").style.strokeDasharray = progress * 100 + " 100";
+  $("daylight-progress").style.width = 100 * progress + "%";
+  $("daylight-label").textContent = !available
+    ? "—"
+    : now >= rise && now < set
+      ? mins(set - now) + " left"
+      : "Night";
+}
+function updateClock() {
+  if (!data) return;
+  const now = Date.now() / 1000;
+  $("date").textContent = stamp(now, data.timezone, "full") + " · " + time(now);
+  $("date").dateTime = new Date().toISOString();
+  updateSun();
+}
+function setReading(id, value) {
+  const el = $(id);
+  if (el.textContent === value) return;
+  el.textContent = value;
+  if (el.getClientRects().length && !reducedMotion()) {
+    el.animate(
+      [
+        { transform: "translateY(5px)", opacity: 0.3 },
+        { transform: "none", opacity: 1 },
+      ],
+      { duration: 320, easing: "cubic-bezier(.22,.75,.2,1)" },
+    );
+  }
+}
+function setMeter(key, percent) {
+  const meter = document.querySelector(".instrument." + key + " .meter");
+  meter.classList.toggle("missing", !Number.isFinite(percent));
+  meter.style.setProperty(
+    "--value",
+    Math.min(100, Math.max(0, percent || 0)) + "%",
+  );
+}
+function renderCurrent() {
+  const c = data.current,
+    d = data.daily,
+    k = todayIndex();
+  engine.update(Date.now() / 1000, k, units.fahrenheit, units.imperial);
+  const now = JSON.parse(engine.current());
+  document.body.dataset.night = String(c.is_day === 0);
+  sky.show(engine.scene(), c);
+  updateClock();
+  renderStation();
+  $("condition").textContent = now.condition;
+  $("feels").textContent = now.feels;
+  $("range").textContent = "H: " + now.high + "   L: " + now.low;
+  $("weather-art").innerHTML = now.icon;
+  renderRainBrief();
+  $("forecast-story").textContent = now.brief;
+  $("today-rain").textContent = now.chance;
   $("rain-caption").textContent =
-    `${rain(d.precipitation_sum[k])} expected today`;
-  $("wind").textContent = wind(c.wind_speed_10m);
+    [
+      d.precipitation_probability_max[k] != null
+        ? data.nws_days?.[k]
+          ? "Peak ahead"
+          : "Hourly peak"
+        : null,
+      d.precipitation_sum[k] != null ? now.accumulation + " today" : null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || "No daily estimate";
+  $("wind").textContent = now.wind;
+  const localWind = data.station?.fields.includes("wind");
   $("wind-caption").textContent =
-    `${compass(c.wind_direction_10m)} · Gusts ${wind(c.wind_gusts_10m)}`;
-  $("uv").textContent = Number.isFinite(d.uv_index_max[k])
-    ? d.uv_index_max[k].toFixed(1)
-    : "—";
-  $("uv-caption").textContent = uvLabel(d.uv_index_max[k]);
-  $("preview-hours").replaceChildren();
-  for (let i = begin; i < Math.min(begin + 12, h.time.length); i++) {
-    const b = node("button", null, "preview-hour");
-    b.append(
-      node("small", time(h.time[i]).replace(":00", "")),
-      weatherIcon(h.weather_code[i], h.is_day[i] === 1),
-      node("strong", temp(h.temperature_2m[i])),
-      node("small", number(h.precipitation_probability[i], "%"), "rain-chance"),
-    );
-    b.setAttribute(
-      "aria-label",
-      `${day(h.time[i])}, ${time(h.time[i])}, ${temp(h.temperature_2m[i])}, ${number(h.precipitation_probability[i], "% rain chance")}`,
-    );
-    b.onclick = () => {
-      selected = i - begin;
-      metric = "temperature";
-      renderForecast();
-      document.querySelector('[data-forecast-view="hourly"]').click();
-      location.hash = "forecast";
-    };
-    $("preview-hours").append(b);
-  }
-  let change = "No upcoming hours in this saved forecast.";
-  if (begin < h.time.length) {
-    const next = h.precipitation_probability.findIndex(
-      (p, i) =>
-        i > begin &&
-        i < begin + 18 &&
-        p >= 40 &&
-        (!Number.isFinite(h.precipitation_probability[begin]) ||
-          p >= h.precipitation_probability[begin] + 20),
-    );
-    if (next >= 0)
-      change = `Rain chance ${Number.isFinite(h.precipitation_probability[begin]) ? "rises to" : "reaches"} ${number(h.precipitation_probability[next], "%")} around ${time(h.time[next])}.`;
-    else {
-      const next = h.weather_code.findIndex(
-        (code, i) =>
-          i > begin &&
-          i < begin + 12 &&
-          condition(code) !== condition(h.weather_code[begin]),
-      );
-      change =
-        next >= 0
-          ? `${condition(h.weather_code[next])} expected around ${time(h.time[next])}.`
-          : `${condition(h.weather_code[begin])} through ${time(h.time[Math.min(begin + 6, h.time.length - 1)])}.`;
-    }
-  }
-  $("change-brief").textContent = change;
+    [
+      c.wind_speed_10m === 0 ? "Calm" : now.direction,
+      c.wind_gusts_10m != null ? "Gusts " + now.gust : null,
+      localWind ? data.station.id : null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || "Gusts unavailable";
+  $("needle").hidden = !Number.isFinite(c.wind_direction_10m);
+  $("needle").style.transform =
+    "rotate(" + (c.wind_direction_10m || 0) + "deg)";
+  $("humidity").textContent = now.humidity;
+  $("humidity-caption").textContent = "Dew point " + now.dew;
+  setMeter("humidity", c.relative_humidity_2m);
+  $("uv").textContent = now.uv.endsWith(".0") ? now.uv.slice(0, -2) : now.uv;
+  $("uv-caption").textContent = now.uvLabel + " · Max " + now.uvMax;
+  setMeter(
+    "uv",
+    Number.isFinite(now.uvLevel) ? (now.uvLevel / 11) * 100 : null,
+  );
+  $("pressure").textContent = now.pressure;
+  $("pressure-caption").textContent = "Sea level";
+  $("visibility").textContent = now.visibility;
+  $("visibility-caption").textContent = Number.isFinite(c.cloud_cover)
+    ? "Cloud cover " + now.cloud
+    : "Hourly estimate";
+  $("attribution-model").textContent =
+    "· " +
+    now.model +
+    (data.national?.issued ? " · Hourly chances from NWS where available" : "");
+}
+function render() {
+  syncUnits();
+  if (!data || !engine) return;
+  const d = data.daily,
+    k = todayIndex();
+  renderCurrent();
+  document.querySelector('[data-forecast-view="daily"]').textContent =
+    d.time.length - k + " days";
+  $("outlook-title").textContent = d.time.length - k + "-day forecast";
+  $("outlook-summary").textContent =
+    day(d.time[k] + 43200) +
+    " – " +
+    day(d.time.at(-1) + 43200) +
+    " · " +
+    data.timezone.replaceAll("_", " ");
+  $("week-title").textContent =
+    Math.min(d.time.length - k, 7) + "-day forecast";
+  $("week-rows").innerHTML = engine.days(true);
+  $("days").innerHTML = engine.days(false);
+  renderPreview();
   renderSignals();
   syncHomeFocus();
-  $("forecast-story").textContent = change;
-  const sunrise = d.sunrise[k],
-    sunset = d.sunset[k],
-    now = Date.now() / 1000;
-  const nextSun =
-    now < sunrise ? sunrise : now < sunset ? sunset : d.sunrise[k + 1];
-  $("today-sunset").textContent = time(nextSun);
-  document.querySelector(".sun-strip small").textContent =
-    now < sunrise || now >= sunset ? "SUNRISE" : "SUNSET";
-  const progress =
-    Number.isFinite(sunrise) && Number.isFinite(sunset) && sunset > sunrise
-      ? Math.min(1, Math.max(0, (now - sunrise) / (sunset - sunrise)))
-      : 0;
-  $("daylight-progress").style.width = `${progress * 100}%`;
-  $("daylight-label").textContent =
-    now >= sunrise && now < sunset
-      ? `${Math.floor((sunset - now) / 3600)}h ${Math.floor(((sunset - now) % 3600) / 60)}m left`
-      : "Night";
   renderForecast();
-  renderDays();
   renderPlan();
   renderAir();
   if ($("detail-dialog").open && detailType && detailType !== "alerts") {
     const scroll = $("detail-dialog").scrollTop;
-    showDetail(detailType);
+    if (detailType.startsWith("day:"))
+      showDay(Number(detailType.split(":")[1]));
+    else if (detailType === "rain") updateRainDetails();
+    else showDetail(detailType);
     $("detail-dialog").scrollTop = scroll;
   }
-  // Open sheets keep their scroll position during background updates.
   renderedStart = start();
-  renderedDay = todayIndex();
+  renderedDay = k;
 }
 function syncHomeFocus() {
   const storm = document.body.dataset.homeFocus === "storm";
-  const outlook = $("hero-outlook"),
-    mapLink = $("hero-future-map");
-  outlook.querySelector(":scope > span").textContent = storm
-    ? "Stormwatch"
-    : "Extended outlook";
   $("hero-outlook-days").textContent = storm
     ? "Observed radar"
-    : `${data?.daily.time.length || 16} days`;
-  outlook.href = storm ? "#map" : "#forecast";
-  mapLink.querySelector(":scope > span").textContent = storm
-    ? "Local lightning"
-    : "Explore the atmosphere";
-  const b = mapLink.querySelector("b");
-  if (b.firstChild?.nodeType === Node.TEXT_NODE)
-    b.firstChild.textContent = storm ? "Open lightning " : "Future maps ";
+    : (data ? data.daily.time.length - todayIndex() : 16) + " days";
+  $("hero-outlook").href = storm ? "#map" : "#forecast";
+  $("hero-outlook").querySelector("span").textContent = storm
+    ? "Stormwatch"
+    : "Extended outlook";
+  $("hero-future-map").querySelector("b").textContent = storm
+    ? "Open lightning"
+    : "Future maps";
 }
 addEventListener("truecast:home-focus", syncHomeFocus);
+function renderPreview() {
+  if (!engine) return;
+  $("preview-hours").innerHTML = engine.preview(
+    previewMetric,
+    observed()?.temperature,
+  );
+  $("preview-hours").dataset.plot = previewMetric;
+  for (const b of document.querySelectorAll("[data-preview-metric]"))
+    b.setAttribute(
+      "aria-pressed",
+      String(b.dataset.previewMetric === previewMetric),
+    );
+  requestAnimationFrame(updatePreviewButtons);
+}
+function updatePreviewButtons() {
+  const el = $("preview-hours");
+  $("earlier").disabled = el.scrollLeft <= 1;
+  $("later").disabled = el.scrollWidth - el.clientWidth - el.scrollLeft <= 1;
+}
+function openHour(index = 0, nextMetric = "temperature") {
+  selected = index;
+  metric = nextMetric;
+  if (index >= Number($("horizon").value))
+    $("horizon").value = index < 72 ? "72" : index < 144 ? "144" : "384";
+  document.querySelector('[data-forecast-view="hourly"]').click();
+  renderForecast();
+  location.hash = "forecast";
+  requestAnimationFrame(() => {
+    $("main").scrollTop = 0;
+    forecastStrip.sync(selected);
+  });
+}
+$("preview-hours").onscroll = updatePreviewButtons;
+new ResizeObserver(updatePreviewButtons).observe($("preview-hours"));
+for (const [id, dir] of [
+  ["earlier", -1],
+  ["later", 1],
+]) {
+  $(id).onclick = () =>
+    $("preview-hours").scrollBy({
+      left: dir * $("preview-hours").clientWidth * 0.85,
+      behavior: reducedMotion() ? "instant" : "smooth",
+    });
+}
+$("preview-hours").onclick = (e) => {
+  const b = e.target.closest("[data-preview]");
+  if (b) openHour(Number(b.dataset.preview), previewMetric);
+};
+for (const b of document.querySelectorAll("[data-preview-metric]"))
+  b.onclick = () => {
+    const left = $("preview-hours").scrollLeft;
+    previewMetric = b.dataset.previewMetric;
+    renderPreview();
+    $("preview-hours").scrollLeft = left;
+  };
+for (const a of document.querySelectorAll("#open-hourly,#see-hours"))
+  a.onclick = (e) => {
+    e.preventDefault();
+    openHour(0, previewMetric);
+  };
+
 function renderSignals() {
   if (!data) return;
-  const items = forecastSignals(data),
+  const items = JSON.parse(engine.signals()),
     rail = $("weather-signals");
   rail.replaceChildren();
   for (const item of items) {
@@ -337,17 +496,7 @@ function renderSignals() {
   }
 }
 function uvLabel(n) {
-  return !Number.isFinite(n)
-    ? "Unavailable"
-    : n < 3
-      ? "Low · Daily maximum"
-      : n < 6
-        ? "Moderate · Daily maximum"
-        : n < 8
-          ? "High · Daily maximum"
-          : n < 11
-            ? "Very high · Daily maximum"
-            : "Extreme · Daily maximum";
+  return uv_label(n) + " · Daily maximum";
 }
 function renderForecast() {
   if (!data) return;
@@ -366,6 +515,7 @@ function renderForecast() {
   $("forecast-scrub").max = Math.max(0, count - 1);
   $("forecast-scrub").value = selected;
   $("forecast-scrub").disabled = count === 0;
+  engine.explore(count, metric, selected);
   const chart = $("forecast-chart");
   const values = Array.from({ length: count }, (_, i) =>
     metricValue(begin + i),
@@ -377,152 +527,139 @@ function renderForecast() {
     isDay: h.is_day.slice(begin, begin + count),
     metric,
     secondary:
-      metric === "wind" ? h.wind_gusts_10m.slice(begin, begin + count) : [],
+      metric === "wind"
+        ? h.wind_gusts_10m.slice(begin + 1, begin + 1 + count)
+        : [],
     format: formatMetric,
     formatTime: (t) =>
       Number($("horizon").value) > 24
         ? `${new Intl.DateTimeFormat("en", { weekday: "short", timeZone: data.timezone }).format(new Date(t * 1000))} ${time(t)}`
         : time(t),
-    unit: `${metric === "temperature" ? "Temperature" : metric === "rain" ? "Hourly precipitation (hour ending at time shown)" : "Wind speed"} · ${metric === "temperature" ? (unit === "F" ? "°F" : "°C") : metric === "rain" ? (measurements === "imperial" ? "in" : "mm") : measurements === "imperial" ? "mph" : "km/h"}`,
+    unit:
+      metric === "rain"
+        ? "Precipitation chance · %"
+        : metric === "temperature"
+          ? "Temperature · °" + unit
+          : "Wind speed · " + (measurements === "imperial" ? "mph" : "km/h"),
     onSelect: (index) => selectHour(index),
   });
-  $("hours").replaceChildren();
-  for (let j = 0; j < count; j++) {
-    const i = begin + j,
-      b = node("button", null, "hour");
-    b.dataset.index = j;
-    b.append(
-      node("small", time(h.time[i]).replace(":00", "")),
-      weatherIcon(h.weather_code[i], h.is_day[i] === 1),
-      node("strong", temp(h.temperature_2m[i])),
-      node("small", number(h.precipitation_probability[i], "%"), "rain-chance"),
-    );
-    b.setAttribute(
-      "aria-label",
-      `${day(h.time[i])} ${time(h.time[i])}, ${temp(h.temperature_2m[i])}, ${number(h.precipitation_probability[i], "% rain chance")}`,
-    );
-    b.onclick = () => selectHour(j, { smooth: true });
-    $("hours").append(b);
-  }
+  $("hours").innerHTML = engine.hours();
   selectHour(selected);
 }
+$("hours").onclick = (e) => {
+  const b = e.target.closest(".hour");
+  if (b) selectHour(Number(b.dataset.index), { smooth: true });
+};
 function selectHour(index, { align = true, smooth = false } = {}) {
-  if (!data) return;
-  selected = index;
-  const h = data.hourly,
-    begin = start(),
-    i = begin + selected;
-  if (i >= h.time.length) {
+  if (!engine || !data) return;
+  selected = engine.choose(index);
+  const reading = JSON.parse(engine.selection());
+  if (!reading) {
     $("selected-value").textContent = "—";
     $("selected-condition").textContent = "No upcoming forecast";
+    $("selected-icon").replaceChildren();
     $("hour-detail").replaceChildren();
     return;
   }
-  selectedTime = h.time[i];
-  $("selected-date").textContent =
-    `${day(h.time[i])} · ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", timeZone: data.timezone, timeZoneName: "short" }).format(new Date(h.time[i] * 1000))}`;
-  $("selected-date").dataset.validAt = String(h.time[i]);
-  $("selected-date").title = new Intl.DateTimeFormat("en", {
-    timeZone: data.timezone,
-    dateStyle: "medium",
-    timeStyle: "long",
-  }).format(new Date(h.time[i] * 1000));
-  $("selected-value").textContent = formatMetric(metricValue(i));
-  $("selected-condition").textContent = condition(h.weather_code[i]);
+  selectedTime = reading.time;
+  $("selected-date").textContent = reading.stamp;
+  $("selected-date").dataset.validAt = String(reading.time);
+  $("selected-value").textContent = reading.value;
+  $("selected-condition").textContent = reading.description;
+  $("selected-icon").innerHTML = reading.icon;
+  $("selected-model").textContent =
+    reading.model +
+    (reading.chanceSource && reading.chanceSource !== reading.model
+      ? " · " + reading.chanceSource + " chance"
+      : "");
+  $("selected-interval").textContent =
+    "Precipitation and gusts · " + reading.interval;
   $("forecast-scrub").value = selected;
+  $("forecast-scrub").style.setProperty(
+    "--progress",
+    (selected / Math.max(1, Number($("forecast-scrub").max))) * 100 + "%",
+  );
+  $("forecast-scrub").setAttribute(
+    "aria-valuetext",
+    reading.stamp + ", " + reading.value,
+  );
   forecastPlot?.setSelected(selected);
-  const previous = $("hours").querySelector('[aria-pressed="true"]');
-  if (previous) previous.setAttribute("aria-pressed", "false");
-  const chosen = $("hours").querySelector(`[data-index="${selected}"]`);
-  chosen?.setAttribute("aria-pressed", "true");
+  $("hours")
+    .querySelector('[aria-pressed="true"]')
+    ?.setAttribute("aria-pressed", "false");
+  $("hours").children[selected]?.setAttribute("aria-pressed", "true");
   if (align) forecastStrip.sync(selected, { smooth });
-  const detail = $("hour-detail");
-  detail.replaceChildren();
-  [
-    ["Temperature", temp(h.temperature_2m[i])],
-    ["Feels like", temp(h.apparent_temperature[i])],
-    ["Precipitation", rain(h.precipitation[i])],
-    ["Wind", wind(h.wind_speed_10m[i])],
-    ["Rain chance", number(h.precipitation_probability[i], "%")],
-    ["Wind gusts", wind(h.wind_gusts_10m[i])],
-    ["Humidity", number(h.relative_humidity_2m[i], "%")],
-  ].forEach(([label, value]) => {
-    const n = node("div");
-    n.append(node("small", label), node("strong", value));
-    detail.append(n);
-  });
+  $("hour-detail").replaceChildren(
+    ...reading.facts.map(([label, value]) => {
+      const cell = node("div");
+      cell.append(node("small", label), node("strong", value));
+      return cell;
+    }),
+  );
 }
-function renderDays() {
-  const d = data.daily;
-  $("days").replaceChildren();
-  const valid = [...d.temperature_2m_min, ...d.temperature_2m_max].filter(
-      Number.isFinite,
+function showDay(i) {
+  if (!data || !data.daily.time[i]) return;
+  const d = data.daily,
+    t = d.time[i];
+  detailType = "day:" + i;
+  const content = node("div");
+  content.append(
+    node("p", condition(d.weather_code[i]), "detail-summary"),
+    facts([
+      [
+        "High / low",
+        temp(d.temperature_2m_max[i]) + " / " + temp(d.temperature_2m_min[i]),
+      ],
+      [dailyChance(data, i), number(d.precipitation_probability_max[i], "%")],
+      ["Precipitation", rain(d.precipitation_sum[i])],
+      ...(d.snowfall_sum?.[i] > 0
+        ? [
+            [
+              "Snowfall",
+              measurements === "imperial"
+                ? (d.snowfall_sum[i] / 2.54).toFixed(1) + " in"
+                : d.snowfall_sum[i].toFixed(1) + " cm",
+            ],
+          ]
+        : []),
+      ["Maximum wind", wind(d.wind_speed_10m_max[i])],
+      [
+        "Maximum UV",
+        Number.isFinite(d.uv_index_max[i]) ? d.uv_index_max[i].toFixed(1) : "—",
+      ],
+      ["Sunrise / sunset", time(d.sunrise[i]) + " / " + time(d.sunset[i])],
+    ]),
+  );
+  const id = model_name(data.daily_models[i]),
+    uv = model_name(data.uv_model);
+  content.append(
+    node(
+      "p",
+      id + (id !== uv ? " · UV from " + uv : "") + " via Open-Meteo",
+      "fine",
     ),
-    low = Math.min(...valid),
-    span = Math.max(1, Math.max(...valid) - low);
-  d.time.forEach((t, i) => {
-    const b = node("button", null, "day"),
-      bar = node("span", null, "temperature-bar"),
-      fill = node("i");
-    b.append(
-      node(
-        "span",
-        i === todayIndex()
-          ? "Today"
-          : new Intl.DateTimeFormat("en", {
-              weekday: "short",
-              day: "numeric",
-              timeZone: data.timezone,
-            }).format(new Date(t * 1000)),
-      ),
-      weatherIcon(d.weather_code[i]),
-      node("span", temp(d.temperature_2m_min[i]), "day-low"),
-    );
-    if (
-      Number.isFinite(d.temperature_2m_min[i]) &&
-      Number.isFinite(d.temperature_2m_max[i])
-    ) {
-      fill.style.left = `${((d.temperature_2m_min[i] - low) / span) * 100}%`;
-      fill.style.width = `${Math.max(3, ((d.temperature_2m_max[i] - d.temperature_2m_min[i]) / span) * 100)}%`;
-      bar.append(fill);
-    }
-    b.append(
-      bar,
-      node("strong", temp(d.temperature_2m_max[i])),
-      node(
-        "small",
-        number(d.precipitation_probability_max[i], "%"),
-        "rain-chance",
-      ),
-      node("span", condition(d.weather_code[i]), "day-condition"),
-      node(
-        "span",
-        `${rain(d.precipitation_sum[i])} precipitation · Wind ${wind(d.wind_speed_10m_max[i])} · UV ${number(d.uv_index_max[i])}`,
-        "day-expanded",
-      ),
-    );
-    b.onclick = () => {
-      detailType = "";
-      const content = node("div");
-      content.append(
-        node("p", condition(d.weather_code[i]), "detail-summary"),
-        facts([
-          [
-            "High / low",
-            `${temp(d.temperature_2m_max[i])} / ${temp(d.temperature_2m_min[i])}`,
-          ],
-          ["Rain chance", number(d.precipitation_probability_max[i], "%")],
-          ["Precipitation", rain(d.precipitation_sum[i])],
-          ["Maximum wind", wind(d.wind_speed_10m_max[i])],
-          ["Maximum UV", number(d.uv_index_max[i])],
-          ["Sunrise / sunset", `${time(d.sunrise[i])} / ${time(d.sunset[i])}`],
-        ]),
-      );
-      sheet(day(t), content, "DAILY FORECAST");
+  );
+  const idx = data.hourly.time.findIndex(
+    (x, j) =>
+      j >= start() &&
+      stamp(x, data.timezone, "key") === stamp(t + 43200, data.timezone, "key"),
+  );
+  if (idx >= 0) {
+    const action = node("button", "See hourly forecast", "full-button");
+    action.onclick = () => {
+      $("detail-dialog").close();
+      openHour(idx - start());
     };
-    $("days").append(b);
-  });
+    content.append(action);
+  }
+  sheet(day(t + 43200), content, "Daily forecast");
 }
+for (const id of ["days", "week-rows"])
+  $(id).onclick = (e) => {
+    const b = e.target.closest("[data-day]");
+    if (b) showDay(Number(b.dataset.day));
+  };
+
 function facts(items) {
   const g = node("div", null, "detail-facts");
   items.forEach(([label, value]) => {
@@ -569,51 +706,105 @@ function showDetail(type) {
   let title = "All conditions",
     items = [];
   if (type === "rain") {
-    title = "Precipitation";
-    content.append(
-      node(
-        "p",
-        `${number(d.precipitation_probability_max[k], "%")} chance today`,
-        "detail-summary",
-      ),
+    startEcho();
+    sheet(
+      "Precipitation",
+      rainDetails({
+        engine,
+        data,
+        base: sourceStates.forecast.data,
+        states: sourceStates,
+        units,
+        today: k,
+        time,
+        openRadar: () => openMapLayer("radar"),
+        openHour: (i) => {
+          $("detail-dialog").close();
+          openHour(i, "rain");
+        },
+      }),
+      "Rain & snow",
     );
-    items = [
-      ["Expected total", rain(d.precipitation_sum[k])],
-      ["Maximum chance", number(d.precipitation_probability_max[k], "%")],
-    ];
+    return;
+  } else if (type === "humidity") {
+    title = "Humidity";
+    content.append(
+      node("p", number(c.relative_humidity_2m, "%"), "detail-summary"),
+    );
     content.append(
       node(
         "p",
-        "Hourly rain chance and accumulation are model forecasts. These do not provide minute-specific arrival times.",
+        data.station?.fields.includes("humidity")
+          ? "From " + data.station.id + " · " + time(data.station.at / 1000)
+          : "Current model estimate",
         "fine",
       ),
     );
-  } else if (type === "wind") {
-    title = "Wind";
+    items = [
+      ["Dew point", temp(c.dew_point_2m)],
+      ["Air temperature", temp(c.temperature_2m)],
+      ["Feels like", temp(c.apparent_temperature)],
+    ];
     content.append(
       node(
-        "div",
-        `${compass(c.wind_direction_10m)} ${wind(c.wind_speed_10m)}`,
+        "p",
+        "A higher dew point means more moisture in the air. When the air cools to the dew point, condensation can form.",
+        "fine",
+      ),
+    );
+  } else if (type === "pressure") {
+    title = "Sea-level pressure";
+    content.append(node("p", pressure(c.pressure_msl), "detail-summary"));
+    content.append(
+      node(
+        "p",
+        data.station?.fields.includes("pressure")
+          ? "Observed at " +
+              data.station.id +
+              " · " +
+              time(data.station.at / 1000)
+          : "Sea-level model estimate",
+        "fine",
+      ),
+    );
+    const map = node("button", "Explore the pressure map", "full-button");
+    map.onclick = () => openMapLayer("forecast", "pressure");
+    content.append(map);
+  } else if (type === "visibility") {
+    title = "Visibility";
+    content.append(
+      node(
+        "p",
+        units.distance(c.visibility ?? data.hourly.visibility[start()]),
         "detail-summary",
       ),
     );
     items = [
+      ["Cloud cover", number(c.cloud_cover, "%")],
+      ["Relative humidity", number(c.relative_humidity_2m, "%")],
       [
-        "Direction",
-        `${compass(c.wind_direction_10m)} ${number(c.wind_direction_10m, "°")}`,
+        "Source",
+        data.station?.fields.includes("visibility")
+          ? data.station.id + " · " + time(data.station.at / 1000)
+          : c.visibility == null
+            ? "Hourly model"
+            : "Current model",
       ],
-      ["Gusts", wind(c.wind_gusts_10m)],
-      ["Daily maximum", wind(d.wind_speed_10m_max[k])],
     ];
   } else if (type === "uv") {
     title = "UV index";
-    content.append(node("p", uvLabel(d.uv_index_max[k]), "detail-summary"));
-    items = [["Daily maximum", number(d.uv_index_max[k])]];
+    const now = JSON.parse(engine.current());
+    content.append(node("p", now.uv + " · " + now.uvLabel, "detail-summary"));
+    items = [
+      ["Current hour", now.uv],
+      ["Daily maximum", now.uvMax],
+      ["UV model", now.uvModel],
+    ];
     content.append(node("div", null, "uv-spectrum"));
     content.append(
       node(
         "p",
-        "Check local sun-protection guidance. UV index here is the forecast daily maximum, not your current exposure or a personalized burn time.",
+        "The UV forecast estimates outdoor intensity. Clouds, shade and altitude can change your exposure.",
         "fine",
       ),
     );
@@ -648,36 +839,7 @@ function showDetail(type) {
         "fine",
       ),
     );
-  } else if (type === "sun") {
-    title = "Daylight";
-    items = [
-      ["Sunrise", time(d.sunrise[k])],
-      ["Sunset", time(d.sunset[k])],
-      [
-        "Day length",
-        Number.isFinite(d.sunrise[k]) && Number.isFinite(d.sunset[k])
-          ? `${Math.floor((d.sunset[k] - d.sunrise[k]) / 3600)}h ${Math.round(((d.sunset[k] - d.sunrise[k]) % 3600) / 60)}m`
-          : "Unavailable",
-      ],
-    ];
-  } else
-    items = [
-      ["Feels like", temp(c.apparent_temperature)],
-      ["Humidity", number(c.relative_humidity_2m, "%")],
-      ["Dew point", temp(c.dew_point_2m)],
-      ["Pressure (sea level)", pressure(c.pressure_msl)],
-      ["Wind", wind(c.wind_speed_10m)],
-      ["Gusts", wind(c.wind_gusts_10m)],
-      [
-        "Visibility",
-        Number.isFinite(data.hourly.visibility[start()])
-          ? `${(data.hourly.visibility[start()] / (measurements === "imperial" ? 1609.344 : 1000)).toFixed(1)} ${measurements === "imperial" ? "mi" : "km"}`
-          : "Unavailable",
-      ],
-      ["Sunrise", time(d.sunrise[k])],
-      ["Sunset", time(d.sunset[k])],
-      ["Source", "Open-Meteo · Model estimate"],
-    ];
+  }
   content.append(facts(items));
   if (type === "aqi") {
     const button = node(
@@ -703,17 +865,30 @@ function renderPlan() {
   const activity = $("activity").value,
     duration = Number($("duration").value),
     priority = $("plan-priority").value,
-    limits = ACTIVITY_LIMITS[activity];
-  const windows = rankWindows(data, { activity, duration, priority });
+    { windows, limits: bound } = JSON.parse(
+      engine.plan(activity, duration, priority),
+    ),
+    limits = [bound.low, bound.high, bound.wind];
   store.set("truecast-plan", { activity, duration, priority });
   $("window").replaceChildren();
   $("other-windows").replaceChildren();
   $("plan-criteria").textContent =
-    `${duration} consecutive daylight hour${duration === 1 ? "" : "s"}; temperature ${temp(limits[0])}–${temp(limits[1])}; wind no more than ${wind(limits[2])}; gusts no more than ${wind(limits[2] * 1.7)}; rain chance at most 25%; accumulation at most ${rain(0.1)} per hour. We search the next 72 hours and rank non-overlapping matches by ${priority === "earliest" ? "earliest start" : priority === "calm" ? "calmer wind, rain chance and comfortable temperature" : "comfortable temperature, lower wind and lower rain chance"}. These are model-based preferences, not a calibrated safety or confidence score.`;
+    duration +
+    " consecutive daylight hour" +
+    (duration === 1 ? "" : "s") +
+    " between " +
+    temp(limits[0]) +
+    " and " +
+    temp(limits[1]) +
+    ". Wind up to " +
+    wind(limits[2]) +
+    ", gusts up to " +
+    wind(limits[2] * 1.7) +
+    ", precipitation chance up to 25% and up to 0.1 mm per hour. We look 72 hours ahead. Check official warnings before heading out.";
   if (!windows.length) {
     $("window").append(
       node("span", "NO MATCHING WINDOW", "eyebrow"),
-      node("h2", "A better window may be ahead."),
+      node("h2", "No suitable daylight hours"),
       node(
         "p",
         "No complete interval meets your preferences in the next 72 hours. Try a shorter duration or another activity.",
@@ -787,6 +962,7 @@ function renderPlan() {
 }
 function renderAir() {
   const n = air?.current?.us_aqi;
+  setMeter("aqi", Number.isFinite(n) ? (n / 300) * 100 : null);
   $("aqi").textContent = number(n);
   $("aq-note").textContent = !Number.isFinite(n)
     ? airStatus === "loading"
@@ -854,6 +1030,18 @@ function updateAlertBadge() {
           ? "US"
           : "!";
   $("show-alerts").dataset.hasAlerts = String(alerts.features.length > 0);
+  $("show-alerts").dataset.alertState = alerts.status;
+  $("show-alerts").setAttribute(
+    "aria-label",
+    "Official warnings" +
+      (alerts.status === "ok"
+        ? " · " + alerts.features.length
+        : alerts.status === "unsupported"
+          ? " · US only"
+          : alerts.status === "loading"
+            ? " · Checking"
+            : " · Unverified"),
+  );
   const serious = alerts.features
     .filter(
       (f) =>
@@ -945,17 +1133,67 @@ function refreshLabels() {
   $("status").title = state.checkedAt
     ? `Retrieved ${new Date(state.checkedAt).toLocaleString()}. Model conditions valid ${new Date(state.validAt).toLocaleString()}. This is not a station measurement or model issue time.`
     : "No usable forecast";
-  $("freshness").textContent = !state.data
-    ? "UNAVAILABLE"
+  const status = !state.data
+    ? state.refreshing
+      ? "Updating"
+      : "UNAVAILABLE"
     : state.offline
       ? "OFFLINE · SAVED"
       : state.error
         ? "SAVED · RETRYING"
         : state.delayed
           ? "MODEL DATA DELAYED"
-          : state.fresh
-            ? "MODEL ESTIMATE"
-            : "SAVED · CHECK DUE";
+          : !state.fresh
+            ? "SAVED · CHECK DUE"
+            : state.data.model !== chosenModel()
+              ? "Best Match fallback"
+              : model_name(state.data.model);
+  const modelTime = data?.current.time;
+  const valid = modelTime
+    ? day(modelTime) === day(Date.now() / 1000)
+      ? time(modelTime)
+      : stamp(modelTime, data.timezone, "selected")
+    : "";
+  $("freshness").textContent = status;
+  $("model-time").textContent = valid;
+  $("valid-time").dataset.current = String(!!state.fresh);
+  $("valid-time").title = $("status").title;
+  const actual = observed();
+  if (actual) {
+    $("freshness").textContent =
+      (station.offline
+        ? "Offline · Saved "
+        : station.error || !station.fresh
+          ? "Last report "
+          : "Observed ") + actual.id;
+    $("model-time").textContent = time(actual.at / 1000);
+    $("valid-time").dataset.current = String(station.fresh && !state.offline);
+    const fields = data?.station?.fields.join(", ") || "temperature";
+    $("valid-time").title =
+      actual.name +
+      " supplies " +
+      fields +
+      ". Other readings use " +
+      model_name(data?.model || chosenModel()) +
+      ". Tap for station details.";
+  } else if (modelTime && Date.now() / 1000 - modelTime > 2700 && state.fresh) {
+    $("freshness").textContent = "Delayed estimate";
+    $("valid-time").dataset.current = "false";
+  }
+  $("service-banner").hidden = !!state.data || state.refreshing;
+  $("service-message").textContent = state.offline
+    ? "No saved forecast for this place."
+    : state.error?.status === 429
+      ? "Forecast limit reached. TrueCast will retry automatically."
+      : "Forecast unavailable. Try another place or check your connection.";
+  $("retry").disabled = state.offline || state.retryAt > Date.now();
+  $("retry").textContent = state.offline
+    ? "Offline"
+    : state.retryAt > Date.now()
+      ? "Retry in " + Math.ceil((state.retryAt - Date.now()) / 1000) + "s"
+      : "Retry";
+  document.body.dataset.hasForecast = String(!!state.data);
+
   $("refresh-weather").disabled = state.refreshing;
   $("refresh-weather").title =
     state.retryAt > Date.now()
@@ -971,43 +1209,179 @@ function refreshLabels() {
       });
   }
 }
+let lastBase = null,
+  lastGuidance = null,
+  lastCurrent = null;
 function acceptForecast(state) {
-  sourceStates.forecast = state;
-  if (state.data && state.data !== data) {
-    const unchanged =
-      data &&
-      JSON.stringify([data.current, data.hourly, data.daily, data.timezone]) ===
-        JSON.stringify([
-          state.data.current,
-          state.data.hourly,
-          state.data.daily,
-          state.data.timezone,
-        ]);
-    if (unchanged) {
-      data = state.data;
-      refreshLabels();
-      return;
+  if (state.data !== lastBase) reconcile();
+  if (!state.data) renderStation();
+}
+function reconcile(rollover = false) {
+  const base = sourceStates.forecast?.data;
+  const outlook = sourceStates.national?.data;
+  const national =
+    outlook?.issued &&
+    outlook.issued * 1000 >= Date.now() - 86400000 &&
+    modelPreference === "auto"
+      ? outlook
+      : null;
+  const reading = sourceStates.conditions?.data;
+  const modelCurrent =
+    base &&
+    reading?.model === base.model &&
+    reading.current.time > base.current.time
+      ? reading.current
+      : base?.current;
+  const actual = observed();
+  if (!base) {
+    if (data) {
+      data = null;
+      clearWeather();
+      renderStation();
     }
-    const previous = selectedTime;
-    data = state.data;
-    selected = selectionAfterRefresh(
-      previous,
-      data.hourly.time,
+    lastBase = lastCurrent = lastGuidance = lastObserved = null;
+    return;
+  }
+  if (
+    !rollover &&
+    lastBase === base &&
+    lastGuidance === national &&
+    modelCurrent === lastCurrent &&
+    actual === lastObserved
+  )
+    return;
+  const merged =
+    actual &&
+    local_current(
+      JSON.stringify(modelCurrent),
+      JSON.stringify(actual),
       Date.now(),
-      Number($("horizon").value),
     );
-    keepView(render);
-  } else if (!state.data && data) {
-    data = null;
-    clearWeather();
+  const combined = merged ? JSON.parse(merged) : null;
+  const current = combined?.current ?? modelCurrent;
+  const reuse =
+    !rollover && lastBase === base && lastGuidance === national && data;
+  let next = reuse || base;
+  if (!reuse && national) {
+    try {
+      next = JSON.parse(
+        with_nws(
+          JSON.stringify(base),
+          JSON.stringify(national),
+          Date.now() / 1000,
+        ),
+      );
+    } catch {
+      next = base;
+    }
   }
-  if (!state.data && !state.refreshing) {
-    $("condition").textContent = "Weather unavailable";
-    $("change-brief").textContent = "Reconnect or try another place.";
+  next = { ...next, current, modelCurrent, station: combined?.station ?? null };
+  const sameForecast =
+    !!reuse ||
+    (data &&
+      data.model === next.model &&
+      data.timezone === next.timezone &&
+      data.uv_model === next.uv_model &&
+      JSON.stringify([
+        data.hourly,
+        data.daily,
+        data.national,
+        data.nws_days,
+        data.hourly_models,
+        data.daily_models,
+      ]) ===
+        JSON.stringify([
+          next.hourly,
+          next.daily,
+          next.national,
+          next.nws_days,
+          next.hourly_models,
+          next.daily_models,
+        ]));
+  const sameCurrent =
+    data &&
+    JSON.stringify([data.current, data.station]) ===
+      JSON.stringify([next.current, next.station]);
+  lastBase = base;
+  lastGuidance = national;
+  lastCurrent = modelCurrent;
+  lastObserved = actual;
+  data = next;
+  if (sameForecast && !rollover) {
+    if (!sameCurrent) {
+      engine.set_current(JSON.stringify(current));
+      renderCurrent();
+      const x = $("preview-hours").scrollLeft;
+      renderPreview();
+      $("preview-hours").scrollLeft = x;
+      if (detailType === "rain") updateRainDetails();
+      else if (
+        $("detail-dialog").open &&
+        [
+          "pressure",
+          "visibility",
+          "humidity",
+          "uv",
+          "all",
+          "wind",
+          "sun",
+        ].includes(detailType)
+      )
+        showDetail(detailType);
+    }
+    return;
   }
-  refreshLabels();
+  engine?.free();
+  engine = new TrueCast(
+    JSON.stringify(data),
+    Date.now() / 1000,
+    todayIndex(),
+    units.fahrenheit,
+    units.imperial,
+  );
+  selected = selectionAfterRefresh(
+    selectedTime,
+    data.hourly.time,
+    Date.now(),
+    Number($("horizon").value),
+  );
+  keepView(render);
 }
 function clearWeather() {
+  engine?.free();
+  engine = null;
+  sky.show("unknown");
+  $("station-strip").hidden = true;
+  $("region").textContent =
+    place.admin1 && place.country_code === "US"
+      ? place.admin1
+      : place.country || place.country_code || "";
+  for (const id of [
+    "humidity",
+    "humidity-caption",
+    "pressure",
+    "pressure-caption",
+    "visibility",
+    "visibility-caption",
+    "home-rise",
+    "home-set",
+    "sun-span",
+    "selected-model",
+    "attribution-model",
+  ])
+    $(id).textContent = "—";
+  for (const id of ["weather-signals", "selected-icon", "week-rows"])
+    $(id).replaceChildren();
+  $("needle").hidden = true;
+  for (const id of ["humidity", "uv", "aqi"]) setMeter(id, null);
+  $("forecast-story").textContent = "Waiting for weather";
+  $("outlook-summary").textContent = "";
+  $("plan-criteria").textContent = "";
+  $("sun-past").style.strokeDasharray = "0 100";
+  $("sun-dot").style.display = "none";
+  $("forecast-scrub").disabled = true;
+  syncUnits();
+  syncHomeFocus();
   ["range", "feels", "wind", "today-rain", "today-sunset", "uv", "aqi"].forEach(
     (id) => ($(id).textContent = "—"),
   );
@@ -1038,17 +1412,19 @@ function clearWeather() {
     node("p", "Forecast unavailable. Refresh when online."),
   );
 }
-function load(p, force = false) {
+function load(p, force = false, reset = false) {
+  if (!validPlace(p)) return;
   if (
+    !reset &&
     resources.forecast &&
     p.latitude === place.latitude &&
     p.longitude === place.longitude
   ) {
+    if ($("places-dialog").open) $("places-dialog").close();
     return Promise.all(
       Object.entries(resources).map(([name, r]) =>
         r.refresh({
-          force:
-            force || (name === "forecast" && data?.daily?.time?.length < 16),
+          force: force,
         }),
       ),
     );
@@ -1059,6 +1435,15 @@ function load(p, force = false) {
   sourceStates = {};
   place = p;
   data = null;
+  station = null;
+  lastBase = lastGuidance = lastCurrent = null;
+  lastObserved = null;
+  historyView.reset();
+  if ($("places-dialog").open) $("places-dialog").close();
+  if ($("detail-dialog").open) $("detail-dialog").close();
+  $("main").scrollTop = 0;
+  $("preview-hours").scrollLeft = 0;
+  $("hours").scrollLeft = 0;
   air = null;
   airStatus = "loading";
   selected = 0;
@@ -1074,7 +1459,7 @@ function load(p, force = false) {
     new CustomEvent("truecast:place", { detail: { name: p.name } }),
   );
   radar.setPlace();
-  const id = `${p.latitude}-${p.longitude}`;
+  const id = [p.latitude, p.longitude].join("-");
   const add = (name, options) => {
     const callback = options.onState;
     resources[name] = new RefreshResource({
@@ -1084,43 +1469,110 @@ function load(p, force = false) {
         if (g !== generation) return;
         sourceStates[name] = state;
         callback(state);
+        if (["forecast", "station", "national", "analysis"].includes(name))
+          historyView.capture();
         refreshLabels();
       },
     });
     resources[name].emit();
   };
-  const params = new URLSearchParams({
-    latitude: p.latitude,
-    longitude: p.longitude,
-    current:
-      "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,dew_point_2m,pressure_msl,wind_gusts_10m",
-    hourly:
-      "temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,is_day,visibility,relative_humidity_2m,apparent_temperature,wind_gusts_10m",
-    daily:
-      "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,snowfall_sum",
-    timezone: "auto",
-    timeformat: "unixtime",
-    forecast_days: 16,
-  });
+  const model = chosenModel();
   add("forecast", {
-    key: `truecast-forecast-v3-${id}`,
-    ttl: 10000,
-    respectExpiry: false,
+    key: "truecast-forecast-v6-" + model + "-" + id,
+    ttl: 1800000,
     maxAge: 86400000,
-    loader: ({ signal }) =>
-      json(`https://api.open-meteo.com/v1/forecast?${params}`, {
-        signal,
-        metadata: false,
-        cache: "no-cache",
-      }),
-    validate: validForecast,
+    loader: async ({ signal }) => {
+      const fetchModel = async (id) => {
+        const raw = await json(forecast_url(p.latitude, p.longitude, id), {
+          signal,
+          cache: "no-cache",
+          timeoutMs: 14000,
+        });
+        return JSON.parse(
+          normalize_forecast(JSON.stringify(raw), id, Date.now() / 1000),
+        );
+      };
+      try {
+        return await fetchModel(model);
+      } catch (error) {
+        // Preserve a good same-model cache. If a named model is unavailable
+        // on a cold start, allow a clearly identified regional fallback.
+        if (
+          signal.aborted ||
+          !navigator.onLine ||
+          data ||
+          model === "best_match" ||
+          error?.status === 429 ||
+          error?.retryAt
+        )
+          throw error;
+        return fetchModel("best_match");
+      }
+    },
+    validate: (d, old) =>
+      validForecast(d) &&
+      valid_saved_forecast(JSON.stringify(d)) &&
+      d.current.time >= Date.now() / 1000 - 86400 &&
+      d.current.time <= Date.now() / 1000 + 300 &&
+      Number.isFinite(d.current.temperature_2m) &&
+      [model, "best_match"].includes(d.model) &&
+      (!old || d.current.time >= old.current.time) &&
+      d.hourly.time.at(-1) > Date.now() / 1000 &&
+      d.daily.time.some(
+        (t) =>
+          stamp(t + 43200, d.timezone, "key") ===
+          stamp(Date.now() / 1000, d.timezone, "key"),
+      ),
     validAt: (d) => d.current.time * 1000,
-    sourceMaxAge: 2700000,
+    sourceMaxAge: 3600000,
     onState: acceptForecast,
+  });
+  add("conditions", {
+    key: "truecast-conditions-v6-" + model + "-" + id,
+    ttl: 900000,
+    maxAge: 3600000,
+    sourceMaxAge: 2700000,
+    validAt: (d) => d.current.time * 1000,
+    loader: async ({ signal }) => {
+      const primary = resources.forecast;
+      if (primary.inflight) await primary.inflight;
+      if (signal.aborted) throw signal.reason;
+      const snapshot = primary.snapshot(),
+        body = snapshot.data;
+      // The full forecast already contains the latest model sample.
+      if (
+        body &&
+        snapshot.fresh &&
+        snapshot.age < 300000 &&
+        Date.now() / 1000 - body.current.time < 1200
+      )
+        return { model: body.model, current: body.current };
+      if (!body || snapshot.error?.status === 429)
+        throw new Error("Waiting for model");
+      const raw = await json(current_url(p.latitude, p.longitude, body.model), {
+        signal,
+        cache: "no-cache",
+        timeoutMs: 12000,
+      });
+      return {
+        model: body.model,
+        current: JSON.parse(
+          normalize_current(JSON.stringify(raw), Date.now() / 1000),
+        ),
+      };
+    },
+    validate: (d, old) =>
+      [model, "best_match"].includes(d?.model) &&
+      Number.isFinite(d.current?.temperature_2m) &&
+      valid_saved_current(JSON.stringify(d.current)) &&
+      d.current.time <= Date.now() / 1000 + 300 &&
+      d.current.time >= Date.now() / 1000 - 3600 &&
+      (!old || d.model !== old.model || d.current.time >= old.current.time),
+    onState: () => reconcile(),
   });
   add("air", {
     key: `truecast-air-v4-${id}`,
-    ttl: 10000,
+    ttl: 900000,
     respectExpiry: false,
     maxAge: 3600000,
     loader: ({ signal }) =>
@@ -1128,7 +1580,13 @@ function load(p, force = false) {
         `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${p.latitude}&longitude=${p.longitude}&current=us_aqi,pm2_5,pm10,ozone&timeformat=unixtime&timezone=auto`,
         { signal, metadata: false, cache: "no-cache" },
       ),
-    validate: (d) => d?.current && Number.isFinite(d.current.time),
+    validate: (d, old) =>
+      Number.isSafeInteger(d?.current?.time) &&
+      Number.isFinite(d.current.us_aqi) &&
+      d.current.us_aqi >= 0 &&
+      d.current.time <= Date.now() / 1000 + 300 &&
+      d.current.time >= Date.now() / 1000 - 10800 &&
+      (!old || d.current.time >= old.current.time),
     validAt: (d) => d.current.time * 1000,
     sourceMaxAge: 10800000,
     onState: (state) => {
@@ -1143,38 +1601,172 @@ function load(p, force = false) {
       renderAir();
     },
   });
+  let pointRequest;
+  const getPoint = (signal) =>
+    (pointRequest ??= nwsPoint(p, { signal }).finally(() => {
+      pointRequest = null;
+    }));
   add("alerts", {
     key: `truecast-alerts-v4-${id}`,
-    ttl: (d) => (d?.unsupported ? 21600000 : 10000),
+    ttl: (d) =>
+      d?.unsupported ? 21600000 : d?.features?.length ? 60000 : 120000,
     respectExpiry: false,
     maxAge: 1800000,
     loader: async ({ signal }) => {
-      const point = await nwsPoint(p, { signal });
+      const point = await getPoint(signal);
       if (!point.supported) return { unsupported: true, features: [] };
       return json(
         `https://api.weather.gov/alerts/active?point=${p.latitude.toFixed(4)},${p.longitude.toFixed(4)}`,
         { signal, cache: "no-cache" },
       );
     },
-    validate: (d) => d?.unsupported === true || Array.isArray(d?.features),
+    validate: (d) =>
+      Array.isArray(d?.features) &&
+      d.features.every(
+        (f) =>
+          f?.properties && Number.isFinite(Date.parse(f.properties.expires)),
+      ),
     onState: (state) => {
       alerts = currentAlerts(state);
       updateAlertBadge();
     },
   });
-  return Promise.all(
-    Object.entries(resources).map(([name, r]) =>
-      r.refresh({
-        force: force || (name === "forecast" && data?.daily?.time?.length < 16),
-      }),
-    ),
-  );
+  if (!p.country_code || p.country_code === "US") {
+    add("station", {
+      key: stationKey(p),
+      ttl: (d) => (d?.unsupported ? 21600000 : d?.km > 15 ? 600000 : 180000),
+      maxAge: 3600000,
+      validAt: (d) => d?.at || null,
+      sourceMaxAge: 5400000,
+      loader: async ({ signal }) => {
+        const reading = await nearbyReading(p, {
+          signal,
+          point: await getPoint(signal),
+        });
+        const last = station?.data;
+        if (
+          last?.at &&
+          last.at > Date.now() - 2400000 &&
+          (reading.missing || (reading.at < last.at && last.km <= reading.km))
+        )
+          throw new Error("No newer reading available");
+        return reading;
+      },
+      validate: (d) =>
+        d?.unsupported === true ||
+        d?.missing === true ||
+        (typeof d?.id === "string" &&
+          typeof d.name === "string" &&
+          Number.isFinite(d.km) &&
+          d.km >= 0 &&
+          d.km <= 50 &&
+          Number.isFinite(d.temperature) &&
+          d.temperature >= -100 &&
+          d.temperature <= 65 &&
+          Number.isFinite(d.at) &&
+          d.at <= Date.now() + 60000 &&
+          d.at > Date.now() - 5400000),
+      onState: (state) => {
+        station = state;
+        reconcile();
+        renderStation();
+      },
+    });
+    if (modelPreference === "auto") {
+      add("national", {
+        key: "truecast-nws-hours-v6-" + id,
+        ttl: (d) => (d?.unsupported ? 21600000 : 1800000),
+        maxAge: 21600000,
+        sourceMaxAge: 86400000,
+        validAt: (d) => d.issued * 1000 || null,
+        loader: async ({ signal }) =>
+          nationalHours(await getPoint(signal), signal),
+        validate: (d, old) =>
+          d?.unsupported ||
+          (d?.issued * 1000 >= Date.now() - 86400000 &&
+            d?.issued * 1000 <= Date.now() + 300000 &&
+            (!old?.issued || d.issued >= old.issued) &&
+            Object.keys(d.periods || {}).some((t) => t * 1000 > Date.now()) &&
+            Object.entries(d.periods).every(
+              ([t, v]) =>
+                Number.isSafeInteger(Number(t)) &&
+                Number.isInteger(v?.probability) &&
+                v.probability >= 0 &&
+                v.probability <= 100 &&
+                typeof v.kind === "string",
+            )),
+        onState: () => reconcile(),
+      });
+    }
+    if (contiguousUS(p)) {
+      add("analysis", {
+        key: "truecast-qpe-v6-" + id,
+        ttl: (d) => (d?.unsupported ? 21600000 : 1800000),
+        maxAge: 5400000,
+        sourceMaxAge: 7200000,
+        validAt: (d) => d.at || null,
+        loader: async ({ signal }) =>
+          radarEstimate(p, await getPoint(signal), signal),
+        validate: (d, old) =>
+          d?.unsupported ||
+          (Number.isFinite(d?.at) &&
+            d.at % 3600000 === 0 &&
+            d.at <= Date.now() &&
+            d.at >= Date.now() - 7200000 &&
+            typeof d.detected === "boolean" &&
+            (!old?.at || d.at >= old.at)),
+        onState: () => {},
+      });
+      add("short", {
+        key: "truecast-rrfs-v6-" + id,
+        ttl: (d) => (d?.unsupported ? 21600000 : 900000),
+        maxAge: 2700000,
+        loader: async ({ signal }) =>
+          nearTerm(p, await getPoint(signal), signal),
+        validate: (d) =>
+          d?.unsupported ||
+          (Array.isArray(d?.rows) &&
+            d.rows.length > 0 &&
+            d.rows.every(
+              (r, i, rows) =>
+                Number.isSafeInteger(r.end) &&
+                (i === 0 || r.end === rows[i - 1].end + 900) &&
+                (r.mm === null ||
+                  (Number.isFinite(r.mm) && r.mm >= 0 && r.mm <= 250)) &&
+                typeof r.snow === "boolean",
+            )),
+        onState: () => {
+          renderRainBrief();
+          updateRainDetails();
+        },
+      });
+    }
+  }
+
+  // Station lookup and warnings must never hold up a forecast jump.
+  for (const resource of Object.values(resources)) resource.refresh({ force });
+  return resources.forecast.inflight || Promise.resolve();
 }
 function showFreshness() {
   detailType = "";
   const content = node("div");
   for (const [name, label] of [
-    ["forecast", "Forecast · Open-Meteo best match"],
+    [
+      "forecast",
+      "Forecast · " +
+        model_name(data?.model || chosenModel()) +
+        " via Open-Meteo",
+    ],
+    ["conditions", "Current model conditions"],
+    ...(resources.station
+      ? [["station", "Nearby airport · NWS / Iowa State IEM"]]
+      : []),
+    ...(resources.national
+      ? [["national", "Hourly precipitation chance · NWS"]]
+      : []),
+    ...(resources.short
+      ? [["short", "15-minute precipitation · NOAA RRFS"]]
+      : []),
     ["air", "Air quality · CAMS via Open-Meteo"],
     ["alerts", "Official local alerts · NWS (US)"],
   ]) {
@@ -1203,25 +1795,33 @@ function showFreshness() {
   content.append(
     node(
       "p",
-      "While open: weather, air quality, and supported US alerts are checked about every 10 seconds. Source data is published on its own schedule. Returning after two minutes prompts a forecast check; reconnecting checks all sources. Failures retain labeled saved data with retry delays. Forecasts older than 24 hours and air quality older than one hour are not shown.",
+      "While open, TrueCast checks alerts every 1–2 minutes, local stations every 3 minutes, model conditions, short-range precipitation and air quality every 15 minutes, and the longer forecast every 30 minutes. New station reports may arrive less often. Pull down to refresh or use the refresh button.",
       "fine",
     ),
   );
   content.append(
     node(
       "p",
-      "iPhone pauses web apps in the background. TrueCast checks when you return; it cannot promise scheduled updates while closed, silent storm monitoring, or Dynamic Island Live Activities.",
+      "Returning to the app checks for missed updates. iOS can pause or close the app in the background. For urgent warnings, enable government alerts on your device.",
       "fine",
     ),
   );
   content.append(
     node(
       "p",
-      "Future map fields: DWD ICON 0.25°, using published valid times and model runs. Observed lightning density and infrared satellite: NOAA nowCOAST. These maps refresh independently; a forecast field is not observed radar, and density is not an individual strike location.",
+      "Future map fields include DWD ICON 0.25°, using published valid times and model runs. Observed lightning density and infrared satellite: NOAA nowCOAST. These maps refresh independently; a forecast field is not observed radar, and density is not an individual strike location.",
       "fine",
     ),
   );
-  sheet("Sources & freshness", content, "DATA TRANSPARENCY");
+  const pick = node("button", "Change forecast model", "full-button");
+  pick.onclick = () => {
+    $("detail-dialog").close();
+    location.hash = "settings";
+    requestAnimationFrame(() => $("model").focus());
+  };
+  const modelInfo = node("p", $("model-note").textContent, "fine");
+  content.prepend(modelInfo, pick);
+  sheet("Sources & freshness", content, "Weather data");
 }
 const radar = createRadar({
   getPlace: () => place,
@@ -1253,15 +1853,174 @@ const radar = createRadar({
     sheet(title, content, "OFFICIAL TRACKING");
   },
 });
-$("refresh-weather").onclick = () => load(place, true);
+const historyView = createHistory(() => ({
+  engine,
+  states: sourceStates,
+  place,
+  data,
+  preference: modelPreference,
+  units,
+}));
+$("forecast-changes").onclick = $("history-link").onclick = () => {
+  detailType = "";
+  historyView.open();
+};
+let station = null,
+  lastObserved = null;
+function observed() {
+  const o = station?.data;
+  return Number.isFinite(o?.temperature) &&
+    local_temperature(o.id, o.km, o.at, Date.now())
+    ? o
+    : null;
+}
+function renderStation() {
+  const reading = station?.data;
+  const actual = observed();
+  const value = actual?.temperature ?? data?.current.temperature_2m;
+  if (Number.isFinite(value)) {
+    setReading("temperature", temp(value));
+    $("temperature").setAttribute(
+      "aria-label",
+      temp(value) +
+        unit +
+        (actual ? " observed at " + actual.id : " model estimate"),
+    );
+    $("temperature").dataset.digits = String(temp(value).length - 1);
+    if (!data && actual) {
+      $("condition").textContent = "Station report";
+      $("change-brief").textContent = sourceStates.forecast?.refreshing
+        ? "Checking the forecast…"
+        : "Forecast unavailable. Tap for details.";
+      $("date").textContent = stamp(
+        actual.at / 1000,
+        place.timezone || "UTC",
+        "selected",
+      );
+    }
+  } else if (!data) {
+    const loading = sourceStates.forecast?.refreshing;
+    $("condition").textContent = loading
+      ? "Updating forecast"
+      : "Weather unavailable";
+    $("date").textContent = loading
+      ? "Updating local forecast"
+      : "No current forecast";
+    $("change-brief").textContent = loading
+      ? "Checking the next change…"
+      : "Reconnect or try another place.";
+    $("temperature").textContent = "—°";
+    $("temperature").removeAttribute("aria-label");
+  }
+  $("station-strip").hidden =
+    !!actual || !Number.isFinite(reading?.temperature) || station.delayed;
+  if ($("station-strip").hidden) return;
+  const metric = measurements === "metric";
+  const distance =
+    (reading.km / (metric ? 1 : 1.609344)).toFixed(1) +
+    (metric ? " km" : " mi");
+  const when = Math.max(0, Math.round((Date.now() - reading.at) / 60000));
+  $("nearby-reading").textContent =
+    (station.fresh ? "Nearby" : "Saved station") +
+    " · " +
+    temp(reading.temperature) +
+    " at " +
+    (reading.id || reading.name) +
+    " · " +
+    distance +
+    " away · " +
+    when +
+    " min ago";
+}
+function renderRainBrief() {
+  if (!engine) return;
+  const rain = JSON.parse(engine.rain_outlook());
+  const rows = quarters(sourceStates.short);
+  $("change-brief").textContent =
+    shortOutlook(rain.hours, rows, time)?.brief ?? rain.summary;
+}
+function updateRainDetails() {
+  const dialog = $("detail-dialog");
+  if (!dialog.open || detailType !== "rain" || !data) return;
+  const scroll = dialog.scrollTop;
+  const content = $("detail-content");
+  const expanded = content.querySelector("details")?.open;
+  const focus = document.activeElement;
+  const selector = focus.matches(".rain-row")
+    ? '[data-start="' + focus.dataset.start + '"]'
+    : focus.matches("summary")
+      ? "summary"
+      : focus.matches(".radar-callout")
+        ? ".radar-callout"
+        : null;
+  showDetail("rain");
+  const details = content.querySelector("details");
+  if (expanded && details) details.open = true;
+  if (selector) content.querySelector(selector)?.focus({ preventScroll: true });
+  dialog.scrollTop = scroll;
+}
+function startEcho() {
+  if (
+    !contiguousUS(place) ||
+    !resources.short ||
+    sourceStates.short?.data?.unsupported ||
+    resources.echo
+  )
+    return;
+  const p = place;
+  resources.echo = new RefreshResource({
+    key: "truecast-radar-pin-" + p.latitude + "-" + p.longitude,
+    ttl: 300000,
+    maxAge: 900000,
+    sourceMaxAge: 1200000,
+    validAt: (d) => d.at,
+    loader: ({ signal }) => radarReturn(p, signal),
+    onState: (state) => {
+      sourceStates.echo = state;
+      const el = $("point-radar");
+      if (el) el.textContent = radarLabel(state, time);
+    },
+  });
+  resources.echo.refresh();
+}
+function stopEcho() {
+  resources.echo?.dispose();
+  delete resources.echo;
+  delete sourceStates.echo;
+}
+$("detail-dialog").addEventListener("close", stopEcho);
+$("station-strip").onclick = () => $("station-observation").click();
+$("status").onclick = $("home-sources").onclick = showFreshness;
+$("valid-time").onclick = () =>
+  observed() ? $("station-observation").click() : showFreshness();
+$("retry").onclick = $("refresh-weather").onclick = () => load(place, true);
+$("model").onchange = () => {
+  modelPreference = $("model").value;
+  store.set("truecast-model", modelPreference);
+  load(place, false, true);
+};
+for (const b of document.querySelectorAll("[data-unit]"))
+  b.onclick = () => {
+    if (unit !== b.dataset.unit) $("units").click();
+  };
+addEventListener("truecast:route", (e) => {
+  if (e.detail.route === "plan" && engine) {
+    engine.update(
+      Date.now() / 1000,
+      todayIndex(),
+      units.fahrenheit,
+      units.imperial,
+    );
+    renderPlan();
+  }
+});
+
 $("hero-outlook").onclick = (e) => {
   if (document.body.dataset.homeFocus === "storm") {
     e.preventDefault();
     openMapLayer("radar");
   } else document.querySelector('[data-forecast-view="daily"]').click();
 };
-document.querySelector(".weather-brief").onclick = () =>
-  document.querySelector('[data-forecast-view="hourly"]').click();
 $("hero-future-map").onclick = () => {
   if (document.body.dataset.homeFocus === "storm") openMapLayer("lightning");
   else window.dispatchEvent(new Event("truecast:future-map"));
@@ -1321,96 +2080,65 @@ if (planPreference) {
       $(id).value = String(planPreference[key]);
   }
 }
-let searchGeneration = 0;
-$("search").onsubmit = async (e) => {
-  e.preventDefault();
-  const g = ++searchGeneration;
-  $("results").replaceChildren(node("p", "Searching…"));
-  try {
-    const r = await json(
-      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent($("city").value.trim())}&count=6&language=en&format=json`,
-    );
-    if (g !== searchGeneration) return;
-    $("results").replaceChildren();
-    if (!r.results?.length)
-      $("results").append(node("p", "No matches. Try a nearby city."));
-    for (const p of r.results || []) {
-      const b = node(
-        "button",
-        [p.name, p.admin1, p.country].filter(Boolean).join(", "),
-      );
-      b.type = "button";
-      b.onclick = () => {
-        $("results").replaceChildren();
-        $("city").value = "";
-        load(p);
-      };
-      $("results").append(b);
-    }
-  } catch {
-    if (g === searchGeneration)
-      $("results").replaceChildren(
-        node("p", "Search unavailable. Please retry."),
-      );
-  }
-};
-$("locate").onclick = () => {
-  if (!navigator.geolocation) {
-    $("results").replaceChildren(
-      node("p", "Location unavailable. Search for a city."),
-    );
-    return;
-  }
-  $("results").replaceChildren(node("p", "Waiting for location permission…"));
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      $("results").replaceChildren();
-      load({
-        name: "Your location",
-        latitude: Number(pos.coords.latitude.toFixed(4)),
-        longitude: Number(pos.coords.longitude.toFixed(4)),
-      });
-    },
-    () => {
-      $("results").replaceChildren(
-        node(
-          "p",
-          "Location unavailable or declined. Search for a city instead.",
-        ),
-      );
-    },
-    { timeout: 15000, maximumAge: 300000 },
-  );
-};
-let lastWake = 0;
-function tickSources() {
+placeSearch(load);
+let lastWake = 0,
+  minute = 0;
+function tickSources(forceLabels = false) {
   if (document.hidden) return;
-  Object.values(resources).forEach((r) => r.tick());
-  if (data && (start() !== renderedStart || todayIndex() !== renderedDay)) {
-    selected = selectionAfterRefresh(
-      selectedTime,
-      data.hourly.time,
-      Date.now(),
-      Number($("horizon").value),
-    );
-    keepView(render);
+  const now = Date.now(),
+    nextMinute = Math.floor(now / 60000),
+    newMinute = minute !== nextMinute;
+  if (resources.echo && (detailType !== "rain" || !$("detail-dialog").open))
+    stopEcho();
+  for (const [name, r] of Object.entries(resources)) {
+    const due = r.due() && !r.inflight && r.retryAt <= now && navigator.onLine;
+    if (due) r.refresh();
+    else if (
+      forceLabels ||
+      newMinute ||
+      (name === "alerts" &&
+        alerts.features.some(
+          (f) => Date.parse(f.properties?.expires) <= now,
+        )) ||
+      (name === "forecast" && r.retryAt > now && !data)
+    )
+      r.emit();
+  }
+  if (newMinute || forceLabels) {
+    const lastMinute = minute;
+    minute = nextMinute;
+    updateClock();
+    renderStation();
+    if (engine) {
+      engine.update(now / 1000, todayIndex(), units.fahrenheit, units.imperial);
+      sky.show(engine.scene(), data.current);
+      if (document.body.dataset.screen === "plan") renderPlan();
+      if (start() !== renderedStart || todayIndex() !== renderedDay) {
+        reconcile(true);
+        historyView.capture();
+      } else if (Math.floor(minute / 15) !== Math.floor(lastMinute / 15)) {
+        renderRainBrief();
+        updateRainDetails();
+      }
+    }
+    refreshLabels();
   }
 }
 function wakeSources(reconnect = false) {
-  if (document.hidden || Date.now() - lastWake < 1000) return;
+  if (document.hidden || (!reconnect && Date.now() - lastWake < 1000)) return;
   lastWake = Date.now();
   for (const [name, resource] of Object.entries(resources)) {
-    const age = resource.snapshot().age;
+    const state = resource.snapshot();
+    const check =
+      name === "alerts" ? 30000 : name === "station" ? 120000 : Infinity;
     resource.refresh({
-      force:
-        reconnect ||
-        age > { forecast: 120000, air: 600000, alerts: 30000 }[name],
+      force: !state.data?.unsupported && (reconnect || state.age > check),
     });
   }
-  tickSources();
+  tickSources(true);
 }
 addEventListener("online", () => wakeSources(true));
-addEventListener("offline", tickSources);
+addEventListener("offline", () => tickSources(true));
 addEventListener("pageshow", () => wakeSources());
 addEventListener("focus", () => wakeSources());
 document.addEventListener("visibilitychange", () => {
@@ -1426,8 +2154,12 @@ const environment = createEnvironment({
 });
 const officialSources = sourceTools({
   getPlace: () => place,
+  getModel: () => data?.modelCurrent,
+  getStation: () => data?.station,
   temp,
   wind,
+  rain,
+  pressure,
   measurements: () => measurements,
   present: (title, content) => {
     detailType = "";
@@ -1482,7 +2214,16 @@ const forecastStrip = createForecastStrip({
   onSelect: (index) => selectHour(index, { align: false }),
 });
 savedPlaces();
-load(place);
+if (new URLSearchParams(location.search).has("place")) {
+  const request = generation;
+  linkedPlace()
+    .then((p) => {
+      if (request === generation) load(p || place);
+    })
+    .catch(() => {
+      if (request === generation) load(place);
+    });
+} else load(place);
 if (document.body.dataset.screen === "map") radar.enter();
 
 // Compare model guidance at the same valid hour; never fabricate an accuracy score.
@@ -1555,7 +2296,7 @@ $("compare-models").onclick = async () => {
     content.append(
       node("p", `${day(validAt)} · ${time(validAt)}`, "detail-summary"),
     );
-    const spread = modelTemperatureSpread(h, index);
+    const spread = JSON.parse(model_range(JSON.stringify(h), index) || "null");
     if (spread) {
       const summary = node("div", null, "model-spread");
       summary.append(

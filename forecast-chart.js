@@ -17,6 +17,60 @@ export function chartHourAt(clientX, rect, count) {
     ),
   );
 }
+// Avoid letterboxing. Screen coordinates then map directly to CHART even
+// after rotating the phone. Counter-scale labels to keep the type legible.
+const chartObservers = new WeakMap();
+function fitChart(target, svg) {
+  const sync = () => {
+    const width = svg.clientWidth,
+      height = svg.clientHeight;
+    if (!width || !height) return;
+    const sx = width / CHART.width,
+      sy = height / CHART.height;
+    const size = width < 500 ? 11 : 13;
+    for (const label of svg.querySelectorAll(".chart-tick")) {
+      const x = label.getAttribute("x"),
+        y = label.getAttribute("y");
+      label.setAttribute(
+        "transform",
+        "translate(" +
+          x +
+          " " +
+          y +
+          ") scale(" +
+          sy / sx +
+          " 1) translate(" +
+          -x +
+          " " +
+          -y +
+          ")",
+      );
+      label.style.fontSize = size / sy + "px";
+      if (!label.classList.contains("chart-time") && sx < 0.86) {
+        label.setAttribute("text-anchor", "start");
+        label.setAttribute(
+          "transform",
+          "translate(1 " +
+            y +
+            ") scale(" +
+            sy / sx +
+            " 1) translate(" +
+            -x +
+            " " +
+            -y +
+            ")",
+        );
+      }
+    }
+    const dot = svg.querySelector(".chart-selected-dot");
+    dot.setAttribute("rx", 4.25 / sx);
+    dot.setAttribute("ry", 4.25 / sy);
+  };
+  const observer = new ResizeObserver(sync);
+  observer.observe(svg);
+  chartObservers.set(target, observer);
+  sync();
+}
 export function drawForecastChart({
   target,
   values,
@@ -29,6 +83,7 @@ export function drawForecastChart({
   unit,
   onSelect,
 }) {
+  chartObservers.get(target)?.disconnect();
   target.replaceChildren();
   const count = values.length,
     finite = [...values, ...secondary].filter(Number.isFinite);
@@ -38,11 +93,14 @@ export function drawForecastChart({
   }
   const low =
       metric === "temperature" ? Math.floor(Math.min(...finite) - 1) : 0,
-    high = Math.max(
-      low + 1,
-      Math.max(...finite) +
-        (metric === "temperature" ? 1 : Math.max(...finite) * 0.08),
-    ),
+    high =
+      metric === "rain"
+        ? 100
+        : Math.max(
+            low + 1,
+            Math.max(...finite) +
+              (metric === "temperature" ? 1 : Math.max(...finite) * 0.08),
+          ),
     span = high - low;
   const ns = "http://www.w3.org/2000/svg",
     svg = document.createElementNS(ns, "svg");
@@ -53,6 +111,7 @@ export function drawForecastChart({
   };
   svg.setAttribute("viewBox", `0 0 ${CHART.width} ${CHART.height}`);
   svg.setAttribute("class", `weather-chart chart-${metric}`);
+  svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("role", "slider");
   svg.setAttribute("tabindex", "0");
   svg.setAttribute(
@@ -94,8 +153,9 @@ export function drawForecastChart({
         }),
       );
   }
-  for (let j = 0; j < 4; j++) {
-    const value = high - (j / 3) * span,
+  const ticks = metric === "rain" ? 4 : 3;
+  for (let j = 0; j <= ticks; j++) {
+    const value = high - (j / ticks) * span,
       at = y(value),
       label = el("text", {
         x: CHART.left - 9,
@@ -195,15 +255,17 @@ export function drawForecastChart({
       y2: CHART.bottom + 4,
       class: "chart-cursor",
     }),
-    dot = el("circle", {
-      r: 4.5,
+    dot = el("ellipse", {
+      rx: 4.25,
+      ry: 4.25,
+      "vector-effect": "non-scaling-stroke",
       fill: color,
       stroke: "#111c2c",
       "stroke-width": 2,
       class: "chart-selected-dot",
     });
   svg.append(cursor, dot);
-  [0, Math.floor((count - 1) / 2), count - 1].forEach((i) => {
+  [...new Set([0, Math.floor((count - 1) / 2), count - 1])].forEach((i) => {
     const label = el("text", {
       x: x(i),
       y: CHART.bottom + 25,
@@ -282,6 +344,7 @@ export function drawForecastChart({
     ),
   );
   target.append(header, svg);
+  fitChart(target, svg);
   return {
     setSelected(index) {
       selected = index;

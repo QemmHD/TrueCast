@@ -25,6 +25,29 @@ const SHELL = [
   "image-buffer.js",
   "ui.js",
   "install.js",
+  "clock.js",
+  "sky.js",
+  "gestures.js",
+  "places.js",
+  "precipitation.js",
+  "history.js",
+  "pkg/truecast.js",
+  "pkg/truecast_bg.wasm",
+  "icons/mark.svg",
+  "assets/clear.webp",
+  "assets/clouds.webp",
+  "assets/inter.woff2",
+  "assets/night.webp",
+  "assets/overcast.webp",
+  "assets/rain.webp",
+  "assets/snow.webp",
+  "assets/storm.webp",
+  "assets/twilight.webp",
+  "vendor/images/layers-2x.png",
+  "vendor/images/layers.png",
+  "vendor/images/marker-icon-2x.png",
+  "vendor/images/marker-icon.png",
+  "vendor/images/marker-shadow.png",
   "manifest.webmanifest",
   "icons/apple-touch-icon.png",
   "icons/icon-192.png",
@@ -42,11 +65,21 @@ self.addEventListener("install", (event) => {
       )
       .then(() => {
         if (!self.registration.active) return self.skipWaiting();
+      })
+      .catch(async (error) => {
+        // addAll is atomic. Clean up a failed new cache without touching any
+        // existing complete installation if a development build reuses its ID.
+        const candidate = await caches.open(CACHE);
+        if (!(await candidate.keys()).length) await caches.delete(CACHE);
+        throw error;
       }),
   );
 });
 self.addEventListener("message", (event) => {
-  if (event.data?.type === "ACTIVATE_UPDATE") self.skipWaiting();
+  if (event.data?.type === "ACTIVATE_UPDATE")
+    event.waitUntil(self.skipWaiting());
+  if (event.data?.type === "SHELL_VERSION")
+    event.source?.postMessage({ type: "SHELL_VERSION", version: CACHE });
 });
 self.addEventListener("activate", (event) => {
   event.waitUntil(

@@ -9,8 +9,8 @@ function installed() {
 }
 function syncInstall() {
   document.getElementById("app-install-status").textContent = installed()
-    ? "Installed · Ready when you are."
-    : "Your weather. On any screen.";
+    ? "Installed on this device"
+    : "Weather & radar";
   installButton.textContent = installed()
     ? "Installation help"
     : "Install TrueCast";
@@ -50,6 +50,7 @@ window
 syncInstall();
 let workerRegistration;
 let applyingUpdate = false;
+let manualUpdate = false;
 function updateReady(registration, worker) {
   workerRegistration = registration;
   if (
@@ -67,22 +68,103 @@ function applyUpdate(registration, candidate) {
   if (!waiting) return false;
   applyingUpdate = true;
   document.getElementById("update-status").textContent = "Applying update…";
-  waiting.postMessage({ type: "ACTIVATE_UPDATE" });
+  const activate = () => waiting.postMessage({ type: "ACTIVATE_UPDATE" });
+  activate();
+  // A suspended tab or an installing worker can miss the first message.
+  // Only retry the same waiting worker, never a later release.
+  setTimeout(() => {
+    if (
+      applyingUpdate &&
+      registration.waiting === waiting &&
+      waiting.state === "installed"
+    )
+      activate();
+  }, 3500);
+  setTimeout(() => {
+    if (
+      applyingUpdate &&
+      registration.waiting === waiting &&
+      waiting.state === "installed"
+    ) {
+      applyingUpdate = manualUpdate = false;
+      document.getElementById("update-status").textContent =
+        "Update still waiting. Close other TrueCast windows and try again.";
+    }
+  }, 12000);
   return true;
 }
 if ("serviceWorker" in navigator && window.isSecureContext) {
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (applyingUpdate) location.reload();
+  const sw = navigator.serviceWorker;
+  const build = document.querySelector('meta[name="truecast-build"]')?.content;
+  let touched = false,
+    reloading = false;
+  const interacting = () => {
+    touched = true;
+  };
+  for (const type of ["pointerdown", "keydown", "input"])
+    addEventListener(type, interacting, { once: true, capture: true });
+  const reload = () => {
+    if (reloading) return;
+    reloading = true;
+    location.reload();
+  };
+  // A waiting worker can activate while iOS recreates the last tab. Ask
+  // the active controller which shell it serves to catch that handover.
+  const version = () => sw.controller?.postMessage({ type: "SHELL_VERSION" });
+  sw.addEventListener("message", (event) => {
+    if (
+      event.source !== sw.controller ||
+      event.data?.type !== "SHELL_VERSION" ||
+      !build ||
+      event.data.version === build
+    )
+      return;
+    if (!touched || manualUpdate) reload();
+    else
+      document.getElementById("update-status").textContent =
+        "An update is installed. Reopen TrueCast to use it.";
   });
+  sw.addEventListener("controllerchange", () => {
+    if (applyingUpdate && (!touched || manualUpdate)) reload();
+    else version();
+  });
+  version();
+  // An update started during a previous visit may still be downloading.
+  // Subscribe to its completion before registering the next check. A newly
+  // discovered update during this session simply waits for the next launch.
+  const resumeUpdate = (registration) => {
+    if (!registration?.active || applyingUpdate) return;
+    const candidate = registration.waiting || registration.installing;
+    if (!candidate) return;
+    function ready() {
+      if (candidate.state === "redundant" || candidate.state === "activated") {
+        candidate.removeEventListener("statechange", ready);
+        return;
+      }
+      if (candidate.state !== "installed") return;
+      candidate.removeEventListener("statechange", ready);
+      if (applyingUpdate) return;
+      if (!touched && !document.hidden) applyUpdate(registration, candidate);
+      else updateReady(registration, candidate);
+    }
+    candidate.addEventListener("statechange", ready);
+    ready();
+  };
+  sw.getRegistration("./")
+    .then(resumeUpdate)
+    .catch(() => {});
   window.addEventListener("load", async () => {
     try {
-      const registration = await navigator.serviceWorker.register("./sw.js", {
+      const registration = await sw.register("./sw.js", {
         scope: "./",
         updateViaCache: "none",
       });
       workerRegistration = registration;
-      // A fully downloaded update from the last visit can be applied at startup.
-      if (registration.waiting) applyUpdate(registration);
+      if (registration.waiting && !applyingUpdate) {
+        if (!touched) applyUpdate(registration);
+        else updateReady(registration);
+      }
+      version();
       registration.addEventListener("updatefound", () => {
         const worker = registration.installing;
         worker?.addEventListener("statechange", () => {
@@ -112,6 +194,7 @@ document
           "No app update service is registered in this browser.";
         return;
       }
+      manualUpdate = true;
       if (applyUpdate(registration)) return;
       await registration.update();
       const candidate = registration.installing;
@@ -135,6 +218,7 @@ document
       status.textContent =
         "Could not complete the update. Your current app is still available.";
     } finally {
+      if (!applyingUpdate) manualUpdate = false;
       button.disabled = false;
     }
   });

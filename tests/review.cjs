@@ -36,7 +36,10 @@ if (process.env.TRUECAST_BROWSER_PATH)
         .top,
       nav: document.querySelector("[data-nav=today]").getBoundingClientRect()
         .bottom,
-      scroll: document.querySelector("main").scrollHeight,
+      end: document.querySelector(".hour-preview").getBoundingClientRect()
+        .bottom,
+      bottom: document.querySelector("main").getBoundingClientRect().bottom,
+      overflow: document.querySelector("main").scrollWidth - innerWidth,
       height: document.querySelector("main").clientHeight,
     }));
     assert.ok(
@@ -45,8 +48,8 @@ if (process.env.TRUECAST_BROWSER_PATH)
     );
     assert.ok(safe.nav <= 852 - 34, "tabs overlap simulated Home indicator");
     assert.ok(
-      safe.scroll <= safe.height + 2,
-      `Today unnecessarily scrolls: ${JSON.stringify(safe)}`,
+      safe.end <= safe.bottom && safe.overflow <= 1,
+      `Hourly forecast below fold or screen overflow: ${JSON.stringify(safe)}`,
     );
     console.log(
       "PASS dark/Fahrenheit default, compact Today, simulated 59px top + 34px bottom safe areas",
@@ -393,12 +396,18 @@ if (process.env.TRUECAST_BROWSER_PATH)
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     await context.setOffline(true);
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#freshness").textContent === "OFFLINE · SAVED",
+    await page.waitForFunction(() =>
+      /^Offline · Saved(?: [A-Z0-9]{4})?$/i.test(
+        document.querySelector("#freshness").textContent,
+      ),
     );
     await go("today");
     assert.equal(await page.locator("#offline-banner").isVisible(), true);
+    assert.equal(
+      await page.locator("#valid-time").getAttribute("data-current"),
+      "false",
+    );
+    assert.match(await page.locator("#model-time").innerText(), /[AP]M/);
     assert.equal(await page.locator(".day").count(), 16);
     await page.evaluate(() => localStorage.clear());
     await page.reload({ waitUntil: "domcontentloaded" });

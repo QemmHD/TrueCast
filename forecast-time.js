@@ -26,12 +26,20 @@ export function validForecast(d) {
     !d?.current ||
     !Array.isArray(d.hourly?.time) ||
     !Array.isArray(d.daily?.time) ||
-    !Number.isFinite(d.current.time)
+    typeof d.timezone !== "string" ||
+    !d.timezone ||
+    !Number.isSafeInteger(d.current.time)
   )
     return false;
   const increasing = (a) =>
     a.length > 0 &&
-    a.every((t, i) => Number.isFinite(t) && (i === 0 || t > a[i - 1]));
+    a.every(
+      (t, i) =>
+        Number.isSafeInteger(t) &&
+        t >= 1 &&
+        t <= 253402300799 &&
+        (i === 0 || t > a[i - 1]),
+    );
   if (!increasing(d.hourly.time) || !increasing(d.daily.time)) return false;
   for (const k of [
     "temperature_2m",

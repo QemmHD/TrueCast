@@ -187,7 +187,17 @@ export function createRadarTimeline({
       `${past.length ? `${Math.round((Date.now() - past[0].time) / 60000)} min past available` : "Past unavailable"} · ${future.length ? "up to 6h forecast" : "Forecast unavailable"}${inHrrrRegion(getPlace()) ? " · US composite / HRRR" : " · Global history is limited by RainViewer"}`;
     $("frame").dataset.frameCount = String(frames.length);
   }
+  let lastLabel = "";
+  function labelKey(frame) {
+    return [
+      frame.id,
+      getTimezone(),
+      Math.round((Date.now() - frame.time) / 60000),
+      navigator.onLine,
+    ].join("/");
+  }
   function caption(frame) {
+    lastLabel = labelKey(frame);
     // The location timezone can arrive after the first map frame.
     $("radar-start").textContent = frames.length ? format(frames[0].time) : "—";
     $("radar-end").textContent = frames.length
@@ -601,11 +611,12 @@ export function createRadarTimeline({
   }
   function refresh({ force = false } = {}) {
     if (!isActive() || document.hidden) return Promise.resolve();
-    if (displayed) caption(displayed.frame);
+    if (displayed && labelKey(displayed.frame) !== lastLabel)
+      caption(displayed.frame);
     if (
       !navigator.onLine ||
       Date.now() < retryAt ||
-      (!force && Date.now() - lastCheck < 10000)
+      (!force && Date.now() - lastCheck < (errors.size ? 30_000 : 60_000))
     )
       return Promise.resolve();
     if (request) return request;
