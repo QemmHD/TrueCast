@@ -19,7 +19,7 @@ import init, {
 } from "../pkg/truecast.js";
 import { quarters, shortOutlook } from "../precipitation.js";
 import { parseLocation, validPlace } from "../places.js";
-import { localDayIndex } from "../clock.js";
+import { localDayIndex, nearTermClock } from "../clock.js";
 
 await init({
   module_or_path: await readFile(
@@ -201,6 +201,27 @@ for (const [name, midnight, length] of [
     assert.equal(gap.daily.precipitation_probability_max[0], 20);
   });
 }
+
+test("Quarter-hour forecasts distinguish both 1 AM hours and the spring jump", () => {
+  const zone = "America/New_York";
+  const back = Date.parse("2027-11-07T06:00Z") / 1000;
+  const ahead = Date.parse("2027-03-14T07:00Z") / 1000;
+  const time = nearTermClock(zone, back - 5400);
+  const wet = (end) => [{ end, mm: 1 }];
+  assert.match(
+    shortOutlook([], wet(back), time).brief,
+    /1:45\s*AM EDT – 1:00\s*AM EST/,
+  );
+  assert.match(time(back - H), /1:00\s*AM EDT/);
+  assert.match(time(back), /1:00\s*AM EST/);
+  assert.match(nearTermClock(zone, back + 900)(back + 900), /1:15\s*AM EST/);
+  assert.match(
+    shortOutlook([], wet(ahead), nearTermClock(zone, ahead - 900)).note,
+    /1:45\s*AM EST – 3:00\s*AM EDT/,
+  );
+  assert.match(nearTermClock(zone, back + 86400)(back + 86400), /^1:00\s*AM$/);
+  assert.match(nearTermClock("America/Phoenix", back)(back), /^11:00\s*PM$/);
+});
 
 test("Low probabilities do not turn an isolated model shower into a rain headline", () => {
   const f = fixture.forecast();

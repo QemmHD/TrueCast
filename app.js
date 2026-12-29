@@ -31,7 +31,7 @@ import {
   quarters,
   shortOutlook,
 } from "./precipitation.js";
-import { stamp, localDayIndex } from "./clock.js";
+import { stamp, localDayIndex, nearTermClock } from "./clock.js";
 import { linkedPlace, placeSearch, validPlace } from "./places.js";
 import { createHistory, radarEstimate } from "./history.js";
 import { createSky } from "./sky.js";
@@ -718,7 +718,7 @@ function showDetail(type) {
         states: sourceStates,
         units,
         today: k,
-        time,
+        time: nearTermClock(data.timezone),
         openRadar: () => openMapLayer("radar"),
         openHour: (i) => {
           $("detail-dialog").close();
@@ -1959,7 +1959,8 @@ function renderRainBrief() {
   const rain = JSON.parse(engine.rain_outlook());
   const rows = quarters(sourceStates.short);
   $("change-brief").textContent =
-    shortOutlook(rain.hours, rows, time)?.brief ?? rain.summary;
+    shortOutlook(rain.hours, rows, nearTermClock(data.timezone))?.brief ??
+    rain.summary;
 }
 function updateRainDetails() {
   const dialog = $("detail-dialog");
