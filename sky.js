@@ -26,15 +26,17 @@ export function createSky() {
   function playback() {
     cancelAnimationFrame(frame);
     previous = 0;
-    context?.clearRect(0, 0, width, height);
+    if (!simulation || reducedMotion()) {
+      context?.clearRect(0, 0, width, height);
+      return;
+    }
     if (
       context &&
       width &&
-      simulation &&
       visible &&
       !document.hidden &&
-      !reducedMotion() &&
-      document.body.dataset.screen === "today"
+      document.body.dataset.screen === "today" &&
+      !document.querySelector("dialog[open]")
     ) {
       frame = requestAnimationFrame(draw);
     }
@@ -115,6 +117,12 @@ export function createSky() {
   $("motion-mode").addEventListener("change", playback);
   document.addEventListener("visibilitychange", playback);
   addEventListener("truecast:route", playback);
+  // Freeze the last frame behind a sheet so its blurred backdrop doesn't
+  // have to be composited for every raindrop. Watching the native open
+  // attribute handles drag dismissal, Escape and nested sheets alike.
+  const sheets = new MutationObserver(playback);
+  for (const dialog of document.querySelectorAll("dialog"))
+    sheets.observe(dialog, { attributeFilter: ["open"] });
 
   function show(next, current = {}) {
     if (

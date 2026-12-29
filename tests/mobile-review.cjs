@@ -221,6 +221,52 @@ async function verifyLayout(p, width, height) {
   }, safe);
   return issues.map((issue) => width + "x" + height + " " + issue);
 }
+// Observe actual rain strokes, independent of frame rate. Resizing or
+// applying reduced motion can clear the canvas without drawing any rain.
+async function verifySky(p) {
+  const drawing = (waitForStart = false) =>
+    p.evaluate(async (waitForStart) => {
+      const ctx = document.querySelector("#sky-motion").getContext("2d");
+      const frame = () => new Promise((done) => requestAnimationFrame(done));
+      await frame();
+      await frame();
+      const stroke = ctx.stroke;
+      let paints = 0;
+      ctx.stroke = function (...args) {
+        paints++;
+        return stroke.apply(this, args);
+      };
+      try {
+        // A system preference change can reach WebKit after the next paint.
+        const deadline = performance.now() + 3000;
+        for (let i = 0; i < 12; i++) await frame();
+        while (waitForStart && !paints && performance.now() < deadline)
+          await frame();
+      } finally {
+        delete ctx.stroke;
+      }
+      return paints > 0;
+    }, waitForStart);
+  assert.equal(await drawing(), false, "system reduced motion");
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  assert.equal(await drawing(true), true, "visible storm");
+  await p.locator(".weather-brief").tap();
+  assert.equal(await drawing(), false, "covered by precipitation");
+  await p.locator("#close-detail").tap();
+  assert.equal(await drawing(true), true, "resumed after dismissal");
+  await p.locator("#open-places").tap();
+  assert.equal(await drawing(), false, "covered by place search");
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.waitForFunction(
+    () => matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  await p.locator("#close-places").tap();
+  assert.equal(await drawing(), false, "reduce motion while covered");
+  console.log(
+    "PASS animated sky pauses behind sheets, resumes on dismissal and honors reduced motion",
+  );
+}
+
 async function main() {
   const executablePath = isWebKit
     ? process.env.TRUECAST_WEBKIT_PATH
@@ -281,6 +327,7 @@ async function main() {
     );
     await p.evaluate(() => document.fonts.ready);
     assert.equal(await p.locator("#temperature").innerText(), "104°");
+    await verifySky(p);
     for (const size of ["standard", "larger"]) {
       await p.evaluate((size) => {
         for (const [id, value] of [
