@@ -87,6 +87,8 @@ export function createRadarTimeline({
     moving = false,
     speed = 1,
     timer,
+    scrubTimer,
+    playback = 0,
     operation = 0,
     loadGeneration = 0,
     request,
@@ -122,9 +124,25 @@ export function createRadarTimeline({
       playing ? "Pause radar animation" : "Play radar animation",
     );
   }
+  function restoreFrame() {
+    if (!displayed) return;
+    for (const entry of cache.values())
+      entry.layer.setOpacity(entry === displayed ? getOpacity() : 0);
+    $("frame").value = displayed.frame.time;
+    caption(displayed.frame);
+  }
   function stop() {
-    playing = false;
+    ++playback;
     clearTimeout(timer);
+    clearTimeout(scrubTimer);
+    // A frame can still be downloading or blending after its timer fires.
+    // Cancel its commit and keep the image that matches the visible time.
+    if (playing && rendering && displayed) {
+      ++operation;
+      rendering = false;
+      restoreFrame();
+    }
+    playing = false;
     playButton();
   }
   function disposeEntry(entry) {
@@ -355,8 +373,12 @@ export function createRadarTimeline({
   async function show(index, { animate = false } = {}) {
     if (!isActive() || document.hidden || !frames[index]) return false;
     const frame = frames[index];
-    if (frame.id === failedFrame && Date.now() < tileRetryAt) return false;
     const own = ++operation;
+    if (frame.id === failedFrame && Date.now() < tileRetryAt) {
+      rendering = false;
+      restoreFrame();
+      return false;
+    }
     rendering = true;
     if (displayed?.frame.id === frame.id) {
       caption(frame);
@@ -376,7 +398,8 @@ export function createRadarTimeline({
         failedFrame = frame.id;
         tileRetryAt = Date.now() + 10000;
         if (e !== displayed) disposeEntry(e);
-        status("Frame tiles unavailable · previous frame retained");
+        if (displayed) restoreFrame();
+        else status("Frame tiles unavailable");
         return false;
       }
       const old = displayed;
@@ -434,9 +457,11 @@ export function createRadarTimeline({
     }
     let next = frames.findIndex((f) => f.time > (displayed?.frame.time || 0));
     if (next < 0) next = 0;
-    const previous = displayed?.frame.time,
+    const run = playback,
+      previous = displayed?.frame.time,
       ok = await show(next, { animate: true });
-    if (!playing) return;
+    // A quick pause and resume may already have started a different loop.
+    if (!playing || run !== playback) return;
     if (!ok) {
       timer = setTimeout(step, 800);
       return;
@@ -634,6 +659,7 @@ export function createRadarTimeline({
   $("play").onclick = () => {
     if (playing) stop();
     else if (frames.length) {
+      clearTimeout(scrubTimer);
       playing = true;
       playButton();
       preload();
@@ -648,11 +674,10 @@ export function createRadarTimeline({
       `Radar speed ${speed} times. Change speed`,
     );
   };
-  let scrubTimer;
   $("frame").oninput = () => {
-    stop();
-    clearTimeout(scrubTimer);
     const value = Number($("frame").value);
+    stop();
+    $("frame").value = value;
     scrubTimer = setTimeout(() => show(nearestFrame(frames, value)), 60);
   };
   document.querySelectorAll("[data-radar-window]").forEach(

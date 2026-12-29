@@ -164,6 +164,41 @@ const iso = (t) => new Date(t).toISOString();
     await p.locator("#radar-context > summary").click();
     assert.ok(tileRequests.some((u) => u.includes("REFD-F0105-202611161100")));
     await p.locator("#play").click();
+    // Pause inside an actual crossfade, before another frame can commit.
+    const paused = await p.waitForFunction(() => {
+      const visible = () =>
+        [
+          ...document.querySelectorAll(
+            ".leaflet-weather-pane > .leaflet-layer",
+          ),
+        ].filter((n) => +n.style.opacity > 0);
+      if (visible().length < 2) return false;
+      const time = document.querySelector("#radar-time").dataset.validAt;
+      document.querySelector("#play").click();
+      return {
+        time,
+        slider: document.querySelector("#frame").value,
+        layers: visible().length,
+      };
+    });
+    const snapshot = await paused.jsonValue();
+    await p.waitForTimeout(550);
+    assert.equal(
+      await p.locator("#radar-time").getAttribute("data-valid-at"),
+      snapshot.time,
+      "pausing a blend must retain the last complete frame",
+    );
+    assert.equal(snapshot.slider, snapshot.time);
+    assert.equal(snapshot.layers, 1);
+    assert.equal(await p.locator("#frame").inputValue(), snapshot.time);
+    assert.doesNotMatch(
+      await p.locator("#radar-blend-note").textContent(),
+      /Blending/,
+    );
+    console.log(
+      "PASS pausing mid-blend freezes the verified image, time and scrubber",
+    );
+    await p.locator("#play").click();
     await p.waitForFunction(
       () =>
         [
@@ -199,7 +234,37 @@ const iso = (t) => new Date(t).toISOString();
     console.log(
       "PASS default 6h+6h bar, explicit HRRR run, time advancement through zoom and bounded buffering",
     );
-    // Frame failures must retain the displayed timestamp rather than report unseen imagery.
+    // Seeking during playback must use the new thumb position even though
+    // pausing first restores the last fully drawn frame.
+    await p.locator("#play").click();
+    const seek = await p.waitForFunction(() => {
+      if (
+        !document
+          .querySelector("#radar-blend-note")
+          .textContent.includes("Blending")
+      )
+        return false;
+      const frame = document.querySelector("#frame");
+      frame.value = String(Number(frame.max) - 3 * 3600000);
+      const target = frame.value;
+      frame.dispatchEvent(new Event("input"));
+      return target;
+    });
+    const target = await seek.jsonValue();
+    await p.waitForFunction(
+      (value) =>
+        document.querySelector("#radar-time").dataset.validAt === value,
+      target,
+    );
+    assert.equal(await p.locator("#frame").inputValue(), target);
+    assert.equal(
+      await p.locator("#play").getAttribute("aria-label"),
+      "Play radar animation",
+    );
+    console.log(
+      "PASS scrubbing during a crossfade loads the requested time and pauses",
+    );
+    // Missing tiles must retain the last complete image and timestamp.
     const retained = await p
       .locator("#radar-time")
       .getAttribute("data-valid-at");
@@ -217,6 +282,7 @@ const iso = (t) => new Date(t).toISOString();
       await p.locator("#radar-time").getAttribute("data-valid-at"),
       retained,
     );
+    assert.equal(await p.locator("#frame").inputValue(), retained);
     console.log(
       "PASS missing future tiles keep the last verified image and timestamp",
     );
